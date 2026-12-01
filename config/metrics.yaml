@@ -1,0 +1,56 @@
+# Default visible metrics per category. Metrics not listed are hidden and shown under
+# "Show all" in the tree. Changes made in the UI are stored in the DB as overrides on top of this file;
+# "Export" in the Metrics dialog downloads the effective settings in this same format.
+#
+# Format:
+#   <Category>:
+#     visible: [Metric, ...]           # applies to every subcategory
+#     subcategories:                   # optional per-subcategory override (replaces the list)
+#       <Subcategory>: { visible: [Metric, ...] }
+#
+# Path overridable with PM_METRICS_CONFIG (e.g. a ConfigMap mounted in k8s/OpenShift).
+# Metric names are the CSV file names of the export.
+
+AccessPath:
+  visible: [MPU_HIE_Usage_Rate, HIE_ISW_Usage_Rate, Compress_Accelerator_Comp_Rate, Compress_Accelerator_Decomp_Rate]
+
+BackendPort:
+  visible: [Total_IOPS, Total_Transfer_Rate]
+
+Cache:
+  visible: [Write_Pending_Rate, Usage_Rate]
+
+LDEV:
+  visible: [Total_IOPS, Read_IOPS, Write_IOPS, Read_Response_Time, Write_Response_Time, Read_Hit_Rate, Total_Transfer_Rate]
+  subcategories:
+    Basic: { visible: [Utilization_Rate] }   # Basic only carries Utilization_Rate*; I/O metrics are under DP
+
+LU:
+  visible: [Total_IOPS, Read_IOPS, Write_IOPS, Read_Response_Time, Write_Response_Time, Total_Transfer_Rate]
+
+MPU:
+  visible: [Utilization_Rate]
+
+ParityGroup:
+  visible: [Utilization_Rate]   # the I/O metrics are header-only on the B85 samples
+
+Port:
+  visible: [Total_IOPS, Total_Transfer_Rate, Total_Response_Time, Read_Response_Time, Write_Response_Time, Block_Size]
+  subcategories:
+    MFTarget: { visible: [Total_IOPS, Total_Transfer_Rate, Total_Response_Time, Block_Size] }
+
+TrueCopy:   # unverified on real data
+  visible: [Total_RIOPS, Update_Copy_Response_Time, Pair_Synchronous_Rate, Differential_Track]
+
+UR:         # unverified on real data
+  visible: [Write_IOPS, Write_Transfer_Rate, Master_JNL_Data_Usage_Rate, Master_JNL_RIO_Response_Time, Remote_JNL_RIO_Response_Time]
+
+PortError:
+  visible:
+    - Bad_CRC_Count
+    - Link_Failure_Count
+    - Loss_of_Signal_Count
+    - Loss_of_Synchronization_Count
+    - Discarded_Frame_Count
+    - TCP_Retransmit_Timer_Expired_Count
+    - MAC_CRC_Error_Count

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Upload · Perf Metrics{% endblock %}
+{% block content %}
+<section class="page">
+  <h1>Upload archives</h1>
+  <form id="upload-form" class="card">
+    <label id="drop" class="dropzone" for="files">
+      <input id="files" name="files" type="file" accept=".zip" multiple hidden>
+      <strong>Drop export archives here</strong>
+      <span class="muted">or click to choose files (several at once is fine, e.g. a whole week)</span>
+      <span id="picked" class="picked"></span>
+    </label>
+    <div class="form-row">
+      <label for="array-id">Array</label>
+      <select id="array-id" name="array_id">
+        <option value="">Detect from archive (recommended)</option>
+        {% for a in arrays %}<option value="{{ a.id }}">{{ a.display_name }}</option>{% endfor %}
+      </select>
+      <span class="muted">Only used if an archive has no usable metadata.</span>
+    </div>
+    <div class="form-row">
+      <button id="submit" class="btn primary" type="submit" disabled>Upload</button>
+      <span id="form-msg" class="muted"></span>
+    </div>
+  </form>
+
+  <section id="batch" class="card" hidden>
+    <div class="page-head">
+      <h2>Batch progress</h2>
+      <span id="batch-summary" class="muted"></span>
+    </div>
+    <div class="progress"><div id="batch-bar"></div></div>
+    <table class="table">
+      <thead><tr><th>File</th><th>Status</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
+      <tbody id="batch-rows"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Recent uploads</h2>
+    <table class="table">
+      <thead><tr><th>#</th><th>File</th><th>Status</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
+      <tbody id="recent-rows"></tbody>
+    </table>
+  </section>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/upload.js"></script>{% endblock %}

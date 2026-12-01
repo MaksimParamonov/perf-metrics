@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Arrays · Perf Metrics{% endblock %}
+{% block content %}
+<section class="page">
+  <div class="page-head">
+    <h1>Arrays</h1>
+    <a class="btn primary" href="/upload">Upload archive</a>
+  </div>
+  {% if arrays %}
+  <table class="table">
+    <thead>
+      <tr><th>Name</th><th>Serial</th><th>Model</th><th>Data from</th><th>Data to</th><th class="num">Uploads</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for a in arrays %}
+      <tr>
+        <td><a href="/arrays/{{ a.id }}">{{ a.display_name }}</a></td>
+        <td>{{ a.serial }}</td>
+        <td>{{ a.model or "—" }}</td>
+        <td>{{ a.data_from | ts }}</td>
+        <td>{{ a.data_to | ts }}</td>
+        <td class="num">{{ a.uploads }}</td>
+        <td class="num"><button class="btn small danger" type="button" data-delete-array="{{ a.id }}"
+            data-name="{{ a.display_name }}">Delete</button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">
+    <p>No arrays yet.</p>
+    <p class="muted">Upload one or more performance export archives to get started.</p>
+    <a class="btn primary" href="/upload">Upload archive</a>
+  </div>
+  {% endif %}
+
+  <div class="card storage" id="storage">
+    <h2>Storage</h2>
+    <p id="storage-info" class="muted">Loading…</p>
+    <div class="form-row">
+      <button class="btn" id="run-cleanup" type="button">Run cleanup now</button>
+      <span id="cleanup-msg" class="muted"></span>
+    </div>
+    {% if arrays %}
+    <div class="form-row">
+      <label for="purge-before">Delete all data before</label>
+      <input type="date" id="purge-before" required>
+      <select id="purge-array" aria-label="Array">
+        <option value="">all arrays</option>
+        {% for a in arrays %}<option value="{{ a.id }}">{{ a.display_name }}</option>{% endfor %}
+      </select>
+      <button class="btn danger" id="purge" type="button">Delete</button>
+      <span id="purge-msg" class="muted"></span>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/admin.js"></script>{% endblock %}

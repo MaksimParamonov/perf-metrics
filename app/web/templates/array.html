@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ array.display_name }} · Perf Metrics{% endblock %}
+{% block body_class %}view{% endblock %}
+{% block content %}
+<div id="app"
+     data-array-id="{{ array.id }}"
+     data-array-name="{{ array.display_name }}"
+     data-from="{{ array.data_from.isoformat() if array.data_from else '' }}"
+     data-to="{{ array.data_to.isoformat() if array.data_to else '' }}"
+     data-topn-threshold="{{ topn_threshold }}">
+  <div class="rangebar">
+    <div class="array-name" title="Serial {{ array.serial }}">
+      {{ array.display_name }}
+    </div>
+    <label>From <input id="from" type="datetime-local" step="60"></label>
+    <label>To <input id="to" type="datetime-local" step="60"></label>
+    <div class="presets">
+      <button class="btn small" data-preset="6">6h</button>
+      <button class="btn small" data-preset="24">24h</button>
+      <button class="btn small" data-preset="168">7d</button>
+      <button class="btn small" data-preset="720">30d</button>
+      <button class="btn small" data-preset="all">All</button>
+      <button class="btn small" id="zoom-out" title="Double the visible range">Zoom out</button>
+      <button class="btn small" id="reset" title="Show the full period">Reset</button>
+    </div>
+    <span id="resolution" class="muted"></span>
+    <span class="rangebar-spacer"></span>
+    <button class="btn small" id="export-all" title="Save all panels to one PDF, a page per panel">Export PDF</button>
+    <button class="btn small" id="thresholds" title="Warning and alert lines per metric (all arrays)">Thresholds…</button>
+    <button class="btn small" id="port-speeds" title="Link speed per port for the bandwidth line on Port transfer-rate charts">Port speeds…</button>
+  </div>
+  <div class="workspace">
+    <aside class="sidebar">
+      <input id="search" type="search" placeholder="Filter objects…" autocomplete="off">
+      <div id="tree" class="tree"><p class="muted">Loading…</p></div>
+    </aside>
+    <section class="panels">
+      <div id="panels"></div>
+      <button id="add-panel" class="btn">+ Add panel</button>
+    </section>
+  </div>
+</div>
+{% if not array.data_from %}
+<p class="page muted">This array has no data yet.</p>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="/static/echarts.min.js"></script>
+<script src="/static/settings.js"></script>
+<script src="/static/export.js"></script>
+<script src="/static/app.js"></script>
+{% endblock %}

@@ -1,0 +1,17 @@
+# Local data: DB, uploads, samples. Never commit.
+data/
+*.duckdb
+*.duckdb.wal
+
+# Real customer archives (contain serial numbers). Never commit.
+example/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Env
+.env

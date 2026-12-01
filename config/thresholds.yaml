@@ -1,0 +1,29 @@
+# Default warning/alert lines on charts. Changes made in the UI ("Thresholds…") are stored
+# in the DB as overrides on top of this file; "Export YAML" downloads the effective rules in this format.
+#
+# Format:
+#   <Category or "*" for any category>:
+#     <Metric name or glob>: { warning: N, alert: N, direction: above | below }
+# Values are in display units (response times in ms). direction defaults to "above"; warning or alert
+# may be left out. The most specific rule wins: exact category before "*", exact metric before a glob.
+#
+# Path overridable with PM_THRESHOLDS_CONFIG.
+
+"*":
+  "*Response_Time": { warning: 10, alert: 20 }   # ms, any category
+
+MPU:
+  Utilization_Rate: { warning: 40, alert: 80 }
+
+Cache:
+  Write_Pending_Rate: { warning: 30, alert: 70 }
+
+ParityGroup:
+  Utilization_Rate: { warning: 50, alert: 80 }   # parity group busy
+
+LDEV:
+  Read_Hit_Rate: { warning: 80, direction: below }   # cache read hit; the Cache category has no hit-rate metric
+
+# Port and BackendPort busy/utilization (warning 70, alert 90): the exports have no such metric
+#. Add a rule here once one appears. Port transfer rates get the link-speed
+# line instead ("Port speeds…").
