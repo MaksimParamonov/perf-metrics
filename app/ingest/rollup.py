@@ -9,7 +9,8 @@ import duckdb
 
 TOUCHED_DDL = """
 CREATE OR REPLACE TEMP TABLE touched (
-    category VARCHAR, subcategory VARCHAR, metric VARCHAR, lo TIMESTAMP, hi TIMESTAMP
+    source VARCHAR, category VARCHAR, subcategory VARCHAR, metric VARCHAR,
+    lo TIMESTAMP, hi TIMESTAMP
 )
 """
 
@@ -20,7 +21,7 @@ def rebuild_touched(cur: duckdb.DuckDBPyConnection, array_id: int, keep_edges: b
     cur.execute(
         """
         CREATE OR REPLACE TEMP TABLE touched_hours AS
-        SELECT category, subcategory, metric, min(lo) AS lo, max(hi) AS hi,
+        SELECT source, category, subcategory, metric, min(lo) AS lo, max(hi) AS hi,
                date_trunc('hour', min(lo)) AS h_lo, date_trunc('hour', max(hi)) AS h_hi
         FROM touched GROUP BY ALL
         """
@@ -33,8 +34,8 @@ def rebuild_touched(cur: duckdb.DuckDBPyConnection, array_id: int, keep_edges: b
                count(*) AS n
         FROM metrics m
         JOIN series s ON s.id = m.series_id
-        JOIN touched_hours r ON s.category = r.category AND s.subcategory = r.subcategory
-             AND s.metric = r.metric
+        JOIN touched_hours r ON s.source = r.source AND s.category = r.category
+             AND s.subcategory = r.subcategory AND s.metric = r.metric
         WHERE s.array_id = ? AND m.ts >= r.h_lo AND m.ts < r.h_hi + INTERVAL 1 HOUR
         GROUP BY ALL
         """,
@@ -49,7 +50,8 @@ def rebuild_touched(cur: duckdb.DuckDBPyConnection, array_id: int, keep_edges: b
         f"""
         DELETE FROM metrics_hourly h USING series s, touched_hours r
         WHERE h.series_id = s.id AND s.array_id = ?
-          AND s.category = r.category AND s.subcategory = r.subcategory AND s.metric = r.metric
+          AND s.source = r.source AND s.category = r.category
+          AND s.subcategory = r.subcategory AND s.metric = r.metric
           AND {cleared}
         """,
         [array_id],

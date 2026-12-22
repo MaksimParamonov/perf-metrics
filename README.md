@@ -1,19 +1,22 @@
 # Perf Metrics Viewer
 
 A small local web app for storage-array performance data. Upload the performance export archives of a
-Hitachi array (Export Tool style, up to 24 hours each), and the app files the data by array and category
-(MPU, Port, LDEV, Cache, ParityGroup, …). You can then chart any metric for any period, across many days.
+Hitachi array (up to 24 hours each), and the app files the data by array and category
+(MPU, Port, LDEV, Cache, ParityGroup, …). Both export tools are supported and detected automatically: Export
+Tool 2 (newer arrays, e.g. VSP One B85) and Export Tool 1 (older arrays, e.g. the VSP 5000 series). You can then chart any metric for any period, across many days.
 
 > Screenshot placeholder: array view with several chart panels (to be added as `docs/screenshot.png`).
 
 - Several archives in one go (e.g. a whole week). Overlapping exports are merged, and loading the same file
   twice does not create duplicates.
-- One history per array, recognized by its serial number from the archive.
+- One history per array, recognized by its serial number from the archive; data of both export tools for the
+  same array lands together.
+- Each upload shows its status and processing time; the header shows the database size.
 - Chart panels with synced zoom, two Y axes, stacked or total views, warning/alert lines, port link-speed
   lines, and PNG/JPG/PDF export.
 - Tabs per array; the URL keeps the view, so a link opens the same charts.
-- Two-tier storage: per-minute data for recent days, hourly averages/min/max for the long term. Old data
-  is cleaned up automatically.
+- Two-tier storage: per-minute data for recent days, hourly averages/min/max for the long term. Data is
+  cleaned up automatically, counted from its upload, so archives of past periods can be analyzed too.
 - Runs on Windows, Linux and macOS. No internet access is needed at runtime (charts library included).
 
 ## Quick start (5 minutes)
@@ -22,7 +25,7 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/). uv insta
 if it is missing.
 
 ```bash
-git clone https://github.com/maximus2581/perf-metrics.git perf-metrics
+git clone https://github.com/MaksimParamonov/perf-metrics.git perf-metrics
 cd perf-metrics
 uv sync
 uv run uvicorn app.main:app

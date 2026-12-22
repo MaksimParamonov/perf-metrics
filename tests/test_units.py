@@ -63,7 +63,8 @@ def test_sync_catalog_fixes_stale_rows() -> None:
     db = Database(":memory:")
     with db.transaction() as cur:
         cur.execute(
-            "INSERT INTO metric_catalog VALUES ('LDEV', 'Read_Response_Time', 'µs', 'µs', 1), "
+            "INSERT INTO metric_catalog (category, metric, unit, source_unit, factor) "
+            "VALUES ('LDEV', 'Read_Response_Time', 'µs', 'µs', 1), "
             "('Cache', 'Usage_Rate', '%', '%', 1)"
         )
         assert sync_catalog(cur) == 1

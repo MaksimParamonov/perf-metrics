@@ -1,6 +1,9 @@
-"""Two-tier retention: raw samples are kept PM_RAW_RETENTION_DAYS, hourly
-rollups PM_HOURLY_RETENTION_DAYS (0 = keep forever). Counted in whole days back from today's
-midnight, so the cut falls on an hour boundary and the raw/hourly seam is clean.
+"""Two-tier retention: data is kept for a time after it was *loaded*, not by
+its own timestamps, so an archive of a past period can be loaded and analyzed like a fresh one.
+Raw samples stay PM_RAW_RETENTION_DAYS after their upload, hourly rollups
+PM_HOURLY_RETENTION_DAYS (0 = keep forever). An upload expires when it finished before today's
+midnight minus that many days; data is removed where no live upload of the array covers it
+(raw: the sample's timestamp, hourly: any part of the hour), so data reloaded later stays.
 
 Runs at startup and every PM_CLEANUP_INTERVAL_HOURS in a background thread, and on demand
 (API, CLI, the "Run cleanup now" button).
@@ -17,7 +20,7 @@ log = logging.getLogger(__name__)
 
 
 def cutoffs(settings: Settings, now: datetime | None = None) -> dict[str, datetime | None]:
-    """Rows older than these timestamps are removed; None = kept forever."""
+    """Uploads loaded (finished) before these times have expired for the tier; None = never."""
     today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
 
     def back(days: int) -> datetime | None:
@@ -65,12 +68,12 @@ def purge_before(
             ).fetchone()[0]
             out["uploads"] = cur.execute(
                 "UPDATE uploads SET status = 'deleted', error = ? "
-                f"WHERE status = 'done' AND period_to < ?{arr}",
+                f"WHERE status IN ('done', 'partial') AND period_to < ?{arr}",
                 [reason, before, *sp],
             ).fetchone()[0]
             cur.execute(
                 "UPDATE uploads SET period_from = ? "
-                f"WHERE status = 'done' AND period_from < ? AND period_to >= ?{arr}",
+                f"WHERE status IN ('done', 'partial') AND period_from < ? AND period_to >= ?{arr}",
                 [before, before, before, *sp],
             )
     return out
@@ -85,21 +88,84 @@ def checkpoint(db: Database) -> None:
             log.warning("checkpoint skipped: %s", exc)
 
 
+LOADED_AT = "coalesce(finished_at, created_at)"
+
+
+def _live_ranges(cur, array_id: int, cut: datetime) -> list[tuple[datetime, datetime]]:
+    """Merged [period_from, period_to] of the array's uploads loaded at or after `cut`."""
+    rows = cur.execute(
+        "SELECT period_from, period_to FROM uploads "
+        f"WHERE array_id = ? AND status IN ('done', 'partial') AND {LOADED_AT} >= ? "
+        "AND period_from IS NOT NULL ORDER BY period_from",
+        [array_id, cut],
+    ).fetchall()
+    merged: list[list[datetime]] = []
+    for lo, hi in rows:
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
+
+
+def _expire_tier(cur, table: str, cut: datetime) -> int:
+    """Delete rows of `table` (metrics | metrics_hourly) that no live upload covers."""
+    if table == "metrics":
+        cover = "ts BETWEEN ? AND ?"
+    else:  # an hour is kept when any part of it lies in a live upload's period
+        cover = "(hour <= ? AND hour + INTERVAL 1 HOUR > ?)"
+    removed = 0
+    arrays = cur.execute(
+        "SELECT DISTINCT array_id FROM series WHERE array_id IN ("
+        f"  SELECT array_id FROM uploads WHERE status IN ('done', 'partial') AND {LOADED_AT} < ?"
+        "  UNION SELECT a.id FROM arrays a WHERE NOT EXISTS ("
+        f"    SELECT 1 FROM uploads u WHERE u.array_id = a.id AND u.status IN ('done', 'partial')"
+        f"    AND {LOADED_AT} >= ?))",
+        [cut, cut],
+    ).fetchall()
+    for (array_id,) in arrays:
+        ranges = _live_ranges(cur, array_id, cut)
+        keep, params = "", []
+        if ranges:
+            keep = " AND NOT (" + " OR ".join([cover] * len(ranges)) + ")"
+            for lo, hi in ranges:
+                params += [lo, hi] if table == "metrics" else [hi, lo]
+        removed += cur.execute(
+            f"DELETE FROM {table} WHERE series_id IN (SELECT id FROM series WHERE array_id = ?)"
+            f"{keep}",
+            [array_id, *params],
+        ).fetchone()[0]
+    return removed
+
+
 def run_cleanup(db: Database, settings: Settings, now: datetime | None = None) -> dict:
-    """Apply both retention limits now. Returns the cutoffs and what was removed."""
+    """Apply both retention limits now. Returns the cutoffs (uploads loaded before them have
+    expired for that tier) and what was removed."""
     cut = cutoffs(settings, now)
     result: dict = {"cutoffs": cut, "raw_rows": 0, "hourly_rows": 0, "series": 0, "uploads": 0}
-    if cut["raw"]:
-        result["raw_rows"] += purge_before(db, cut["raw"], ("raw",))["raw_rows"]
-    if cut["hourly"]:
-        r = purge_before(db, cut["hourly"], ("raw", "hourly"), reason="removed by retention")
-        for k in ("raw_rows", "hourly_rows", "series", "uploads"):
-            result[k] += r[k]
+    with db.transaction() as cur:
+        if cut["raw"]:
+            result["raw_rows"] += _expire_tier(cur, "metrics", cut["raw"])
+        if cut["hourly"]:
+            # The hourly tier holds the whole history: past it the data is gone for good.
+            result["raw_rows"] += _expire_tier(cur, "metrics", cut["hourly"])
+            result["hourly_rows"] += _expire_tier(cur, "metrics_hourly", cut["hourly"])
+            result["series"] = cur.execute(
+                "DELETE FROM series s WHERE NOT EXISTS "
+                "(SELECT 1 FROM metrics_hourly h WHERE h.series_id = s.id) "
+                "AND NOT EXISTS (SELECT 1 FROM metrics m WHERE m.series_id = s.id)"
+            ).fetchone()[0]
+            result["uploads"] = cur.execute(
+                "UPDATE uploads SET status = 'deleted', error = 'removed by retention' "
+                f"WHERE status IN ('done', 'partial') AND {LOADED_AT} < ?",
+                [cut["hourly"]],
+            ).fetchone()[0]
     if result["raw_rows"] or result["hourly_rows"]:
         checkpoint(db)
     result["finished_at"] = datetime.now()
     log.info(
-        "Cleanup: raw before %s, hourly before %s: %d raw rows, %d hourly rows, %d series removed",
+        "Cleanup: uploads loaded before %s lose raw data, before %s all data: "
+        "%d raw rows, %d hourly rows, %d series removed",
         cut["raw"] or "never",
         cut["hourly"] or "never",
         result["raw_rows"],

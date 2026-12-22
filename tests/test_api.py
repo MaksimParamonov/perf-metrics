@@ -43,6 +43,10 @@ def test_upload_single_and_status(client, day1_archive) -> None:
     assert detail["interval_sec"] == 60
     assert detail["period_from"].startswith("2026-11-10T23:57")
     assert any("LU" in w["message"] for w in detail["warnings"])
+    # Processing time: from the worker's start, not from queueing.
+    # (created_at comes from DuckDB's clock, started_at from Python's: not compared to the ms)
+    assert detail["started_at"] <= detail["finished_at"]
+    assert 0 <= detail["duration_sec"] < 60
 
     arrays = client.get("/api/arrays").json()
     assert len(arrays) == 1
@@ -65,3 +69,17 @@ def test_upload_too_large(tmp_path, day1_archive) -> None:
     with TestClient(create_app(settings)) as c:
         [u] = upload(c, day1_archive)["uploads"]
     assert u["status"] == "failed" and "exceeds" in u["error"]
+
+
+def test_db_size_and_storage_per_array(client, day1_archive, make_archive) -> None:
+    upload(client, day1_archive, make_archive(serial="777"))
+    assert client.get("/api/admin/db-size").json()["db_bytes"] > 0
+    s = client.get("/api/admin/storage").json()
+    assert s["db_bytes"] == s["file_bytes"] + s["wal_bytes"]
+    assert s["used_bytes"] > 0 and s["free_bytes"] >= 0 and s["memory_limit"]
+    arrays = s["arrays"]
+    assert len(arrays) == 2
+    assert sum(a["raw_rows"] for a in arrays.values()) == s["raw_rows"]
+    assert sum(a["est_bytes"] for a in arrays.values()) == pytest.approx(s["used_bytes"], abs=2)
+    page = client.get("/").text
+    assert 'data-size-array="' in page and 'id="db-size"' in page

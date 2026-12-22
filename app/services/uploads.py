@@ -11,10 +11,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from app.config import Settings
+from app.config import Settings, parse_categories
 from app.db.connection import Database
 from app.ingest.archive import ArchiveError, Limits
-from app.ingest.loader import IngestOptions, NeedsArray, ingest_archive
+from app.ingest.detect import AUTO, FormatError
+from app.ingest.loader import IngestOptions, NeedsArray, PartialIngest, ingest_archive
+from app.services import retention
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +33,8 @@ class Job:
     upload_id: int
     path: Path
     array_id: int | None
+    fmt: str = AUTO  # requested format: auto | et1 | et2
+    include: frozenset[str] = frozenset()  # categories imported although skipped by settings
 
 
 class UploadService:
@@ -63,21 +67,30 @@ class UploadService:
         """Re-queue uploads left queued/processing by a previous run if the file is still here."""
         with self.db.read() as cur:
             rows = cur.execute(
-                "SELECT id, sha256, array_id FROM uploads WHERE status IN ('queued', 'processing') "
-                "ORDER BY id"
+                "SELECT id, sha256, array_id, coalesce(source, 'auto'), include_categories "
+                "FROM uploads WHERE status IN ('queued', 'processing') ORDER BY id"
             ).fetchall()
-        for upload_id, sha, array_id in rows:
+        for upload_id, sha, array_id, fmt, include in rows:
             path = self.incoming / f"{upload_id}-{sha}.zip"
             if path.exists():
                 self._set(upload_id, status="queued")
-                self._queue.put(Job(upload_id, path, array_id))
+                self._queue.put(Job(upload_id, path, array_id, fmt, parse_categories(include)))
             else:
                 self._finish(upload_id, "failed", error="interrupted by restart; upload again")
 
     # ---- submit ----------------------------------------------------------------------------
 
-    def submit(self, files: list[tuple[str, BinaryIO]], array_id: int | None = None) -> dict:
-        """Store files, create a batch, enqueue non-duplicates. Returns the batch summary."""
+    def submit(
+        self,
+        files: list[tuple[str, BinaryIO]],
+        array_id: int | None = None,
+        fmt: str = AUTO,
+        include: frozenset[str] = frozenset(),
+    ) -> dict:
+        """Store files, create a batch, enqueue non-duplicates. Returns the batch summary.
+        `fmt` (auto | et1 | et2) is kept in `uploads.source` until the file is processed;
+        `include` (categories to import although the settings skip them) in
+        `uploads.include_categories`."""
         with self.db.transaction(exclusive=False) as cur:
             batch_id = cur.execute(
                 "INSERT INTO batches (files_total) VALUES (?) RETURNING id", [len(files)]
@@ -85,7 +98,8 @@ class UploadService:
         seen: set[str] = set()
         out = []
         for filename, stream in files:
-            out.append(self._submit_one(batch_id, filename, stream, array_id, seen))
+            job = Job(0, Path(), array_id, fmt, frozenset(include))
+            out.append(self._submit_one(batch_id, filename, stream, job, seen))
         return {"batch_id": batch_id, "uploads": out}
 
     def _submit_one(
@@ -93,9 +107,11 @@ class UploadService:
         batch_id: int,
         filename: str,
         stream: BinaryIO,
-        array_id: int | None,
+        spec: Job,
         seen: set[str],
     ) -> dict:
+        """`spec` carries the upload options (array, format, include); id and path are set here."""
+        array_id = spec.array_id
         tmp = self.incoming / f"tmp-{uuid.uuid4().hex}"
         try:
             sha, size = self._store(stream, tmp)
@@ -112,10 +128,12 @@ class UploadService:
             uid = self._insert(batch_id, filename, sha, size, "skipped", array_id, error=msg)
             return {"upload_id": uid, "filename": filename, "status": "skipped", "error": msg}
 
-        uid = self._insert(batch_id, filename, sha, size, "queued", array_id)
+        uid = self._insert(
+            batch_id, filename, sha, size, "queued", array_id, fmt=spec.fmt, include=spec.include
+        )
         path = self.incoming / f"{uid}-{sha}.zip"
         tmp.replace(path)
-        self._queue.put(Job(uid, path, array_id))
+        self._queue.put(Job(uid, path, array_id, spec.fmt, spec.include))
         return {"upload_id": uid, "filename": filename, "status": "queued", "error": None}
 
     def _store(self, stream: BinaryIO, dest: Path) -> tuple[str, int]:
@@ -132,12 +150,16 @@ class UploadService:
         return digest.hexdigest(), size
 
     def _known(self, sha: str) -> bool:
+        """Already loaded with its raw data still kept (or waiting): a duplicate. A file whose
+        raw data retention removed can be loaded again to get the 1-minute data back."""
+        raw_cut = retention.cutoffs(self.settings)["raw"]
         with self.db.read() as cur:
             return bool(
                 cur.execute(
-                    "SELECT count(*) FROM uploads WHERE sha256 = ? "
-                    "AND status IN ('done', 'queued', 'processing')",
-                    [sha],
+                    "SELECT count(*) FROM uploads WHERE sha256 = ? AND ("
+                    "status IN ('queued', 'processing') OR (status = 'done' AND "
+                    f"(CAST(? AS TIMESTAMP) IS NULL OR {retention.LOADED_AT} >= ?)))",
+                    [sha, raw_cut, raw_cut],
                 ).fetchone()[0]
             )
 
@@ -150,13 +172,18 @@ class UploadService:
         status: str,
         array_id: int | None,
         error: str | None = None,
+        fmt: str = AUTO,
+        include: frozenset[str] = frozenset(),
     ) -> int:
         finished = None if status in ACTIVE else datetime.now()
+        source = None if fmt == AUTO else fmt
+        inc = ",".join(sorted(include)) or None
         with self.db.transaction(exclusive=False) as cur:
             return cur.execute(
-                "INSERT INTO uploads (batch_id, array_id, filename, sha256, size_bytes, status, "
-                "error, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                [batch_id, array_id, filename, sha, size, status, error, finished],
+                "INSERT INTO uploads (batch_id, array_id, filename, sha256, size_bytes, source, "
+                "include_categories, status, error, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                [batch_id, array_id, filename, sha, size, source, inc, status, error, finished],
             ).fetchone()[0]
 
     # ---- worker ----------------------------------------------------------------------------
@@ -175,14 +202,21 @@ class UploadService:
 
     def _process(self, job: Job) -> None:
         s = self.settings
-        self._set(job.upload_id, status="processing")
+        with self.db.transaction(exclusive=False) as cur:
+            cur.execute(
+                "UPDATE uploads SET status = 'processing', started_at = ? WHERE id = ?",
+                [datetime.now(), job.upload_id],
+            )
         work = s.data_dir / "work" / str(job.upload_id)
         opts = IngestOptions(
             limits=Limits(
                 max_total_bytes=s.max_extract_mb * 1024 * 1024, max_entries=s.max_archive_entries
             ),
             skip_categories=s.skipped_categories,
+            et1_skip_categories=s.et1_skipped_categories,
+            include_categories=job.include,
             array_id=job.array_id,
+            format=job.fmt,
         )
         try:
             res = ingest_archive(self.db, job.path, work, opts)
@@ -190,17 +224,33 @@ class UploadService:
             self._finish(job.upload_id, "needs_array", error=str(exc))
         except ArchiveError as exc:
             self._finish(job.upload_id, "failed", error=f"unsafe or unreadable archive: {exc}")
+        except FormatError as exc:
+            self._finish(job.upload_id, "failed", error=str(exc))
+        except PartialIngest as exc:
+            # The committed part stays (with rollups): show what was loaded; the same file is
+            # not a duplicate (only 'done' is), so loading it again completes it.
+            log.error("ingest of upload %s interrupted: %s", job.upload_id, exc.cause)
+            r = exc.result
+            with self.db.transaction(exclusive=False) as cur:
+                cur.execute(
+                    "UPDATE uploads SET status = 'partial', array_id = ?, source = ?, "
+                    "period_from = ?, period_to = ?, points = ?, error = ?, finished_at = ? "
+                    "WHERE id = ?",
+                    [r.array_id, r.source, r.period_from, r.period_to, r.points, str(exc),
+                     datetime.now(), job.upload_id],
+                )  # fmt: skip
         except Exception as exc:
             log.exception("ingest failed for upload %s", job.upload_id)
             self._finish(job.upload_id, "failed", error=f"{type(exc).__name__}: {exc}")
         else:
             with self.db.transaction(exclusive=False) as cur:
                 cur.execute(
-                    "UPDATE uploads SET status = 'done', array_id = ?, period_from = ?, "
-                    "period_to = ?, interval_sec = ?, points = ?, error = NULL, finished_at = ? "
-                    "WHERE id = ?",
+                    "UPDATE uploads SET status = 'done', array_id = ?, source = ?, "
+                    "period_from = ?, period_to = ?, interval_sec = ?, points = ?, error = NULL, "
+                    "finished_at = ? WHERE id = ?",
                     [
                         res.array_id,
+                        res.source,
                         res.period_from,
                         res.period_to,
                         res.interval_sec,
@@ -233,15 +283,25 @@ class UploadService:
 # ---- read models ---------------------------------------------------------------------------
 
 UPLOAD_COLUMNS = (
-    "id, batch_id, array_id, filename, sha256, size_bytes, period_from, period_to, "
-    "interval_sec, status, points, error, created_at, finished_at"
+    "id, batch_id, array_id, filename, sha256, size_bytes, source, include_categories, "
+    "period_from, period_to, "
+    "interval_sec, status, points, error, created_at, started_at, finished_at"
 )
 
 
 def _row_to_upload(cols: list[str], row: tuple) -> dict:
     d = dict(zip(cols, row, strict=True))
     d["upload_id"] = d.pop("id")
+    d["duration_sec"] = duration_sec(d["started_at"], d["finished_at"])
     return d
+
+
+def duration_sec(started: datetime | None, finished: datetime | None) -> float | None:
+    """Processing time of a finished upload; None while queued or processing, or for rows
+    from before schema v7 (no start time) and uploads never processed (duplicates)."""
+    if started is None or finished is None:
+        return None
+    return round((finished - started).total_seconds(), 1)
 
 
 def list_uploads(db: Database, array_id: int | None = None, batch_id: int | None = None) -> list:

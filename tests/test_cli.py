@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ def test_import_folder_and_stats(tmp_path, day1_archive, day2_archive, capsys) -
     assert cli.main(["import", str(folder)]) == 0
     out = capsys.readouterr().out
     assert "done" in out and "Counts: done 2" in out
+    assert re.search(r"done\s+\S+\.zip  \d+ s  ", out)  # processing time per archive
 
     assert cli.main(["import", str(day1_archive)]) == 0
     assert "skipped" in capsys.readouterr().out
@@ -35,6 +37,13 @@ def test_import_failure_exit_code(tmp_path, capsys) -> None:
     bad.write_bytes(b"nope")
     assert cli.main(["import", str(bad)]) == 1
     assert "failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("sec", "text"), [(0.4, "0 s"), (45, "45 s"), (125, "2 min 05 s"), (3780, "1 h 03 min")]
+)
+def test_duration_format(sec: float, text: str) -> None:
+    assert cli._duration(sec) == text
 
 
 def test_import_nothing(tmp_path) -> None:

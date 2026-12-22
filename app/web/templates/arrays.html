@@ -9,7 +9,7 @@
   {% if arrays %}
   <table class="table">
     <thead>
-      <tr><th>Name</th><th>Serial</th><th>Model</th><th>Data from</th><th>Data to</th><th class="num">Uploads</th><th></th></tr>
+      <tr><th>Name</th><th>Serial</th><th>Model</th><th>Data from</th><th>Data to</th><th class="num">Uploads</th><th class="num" title="Estimated share of the database (by rows)">Size ≈</th><th></th></tr>
     </thead>
     <tbody>
       {% for a in arrays %}
@@ -20,6 +20,7 @@
         <td>{{ a.data_from | ts }}</td>
         <td>{{ a.data_to | ts }}</td>
         <td class="num">{{ a.uploads }}</td>
+        <td class="num" data-size-array="{{ a.id }}"></td>
         <td class="num"><button class="btn small danger" type="button" data-delete-array="{{ a.id }}"
             data-name="{{ a.display_name }}">Delete</button></td>
       </tr>
@@ -36,7 +37,8 @@
 
   <div class="card storage" id="storage">
     <h2>Storage</h2>
-    <p id="storage-info" class="muted">Loading…</p>
+    <p id="storage-size">Loading…</p>
+    <p id="storage-info" class="muted"></p>
     <div class="form-row">
       <button class="btn" id="run-cleanup" type="button">Run cleanup now</button>
       <span id="cleanup-msg" class="muted"></span>
@@ -56,4 +58,4 @@
   </div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/admin.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ static('admin.js') }}"></script>{% endblock %}

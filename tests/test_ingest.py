@@ -5,7 +5,7 @@ import pytest
 
 from app.db.connection import Database
 from app.ingest.archive import ArchiveError, Limits
-from app.ingest.loader import IngestOptions, NeedsArray, ingest_archive
+from app.ingest.loader import IngestOptions, NeedsArray, PartialIngest, ingest_archive
 
 LIMITS = Limits(max_total_bytes=10**8, max_entries=1000)
 # Valid points in one fixture day (LU skipped, sentinels dropped):
@@ -172,7 +172,7 @@ def test_unsafe_archive_rolls_back(db, tmp_path) -> None:
     assert _count(db, "SELECT count(*) FROM arrays") == 0
 
 
-def test_failure_mid_ingest_commits_nothing(db, make_archive, tmp_path, monkeypatch) -> None:
+def _fail_on_call(monkeypatch, n: int) -> None:
     import app.ingest.loader as loader
 
     calls = {"n": 0}
@@ -180,12 +180,47 @@ def test_failure_mid_ingest_commits_nothing(db, make_archive, tmp_path, monkeypa
 
     def flaky(*a, **kw):
         calls["n"] += 1
-        if calls["n"] == 5:
+        if calls["n"] == n:
             raise RuntimeError("disk full")
         return real(*a, **kw)
 
     monkeypatch.setattr(loader, "load_csv", flaky)
+
+
+def _hourly(db: Database) -> list[tuple]:
+    with db.read() as cur:
+        return cur.execute(
+            "SELECT s.category, s.subcategory, s.metric, s.object_id, h.hour, round(h.v_avg, 6), "
+            "h.v_min, h.v_max, h.n FROM metrics_hourly h JOIN series s ON s.id = h.series_id "
+            "ORDER BY ALL"
+        ).fetchall()
+
+
+def test_failure_before_first_commit_keeps_nothing(db, make_archive, tmp_path, monkeypatch):
+    _fail_on_call(monkeypatch, 5)
     with pytest.raises(RuntimeError):
-        _ingest(db, make_archive(), tmp_path, flush_rows=1)
+        _ingest(db, make_archive(), tmp_path)  # one flush at the end: nothing committed yet
     assert _count(db) == 0
     assert _count(db, "SELECT count(*) FROM arrays") == 0
+
+
+def test_failure_after_commit_keeps_part_and_reupload_completes(
+    db, make_archive, tmp_path, monkeypatch
+) -> None:
+    """Each flush commits: a failure keeps the committed part with its rollups, and loading
+    the same file again gives exactly what a clean load gives."""
+    clean = Database(":memory:")
+    _ingest(clean, make_archive(), tmp_path)
+    _fail_on_call(monkeypatch, 5)
+    with pytest.raises(PartialIngest) as info:
+        _ingest(db, make_archive(), tmp_path, flush_rows=1)
+    kept = _count(db)
+    assert 0 < kept < DAY_POINTS
+    assert info.value.result.points == kept
+    assert "upload the file again" in str(info.value)
+    assert _count(db, "SELECT sum(n) FROM metrics_hourly") == kept  # rollups rebuilt
+    monkeypatch.undo()
+    _ingest(db, make_archive(), tmp_path, flush_rows=1)
+    assert _count(db) == DAY_POINTS
+    assert _duplicates(db) == 0
+    assert _hourly(db) == _hourly(clean)

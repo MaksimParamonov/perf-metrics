@@ -7,7 +7,7 @@ SELECT a.id, a.serial, a.model, a.name,
        min(u.period_from) AS data_from, max(u.period_to) AS data_to,
        count(u.id) AS uploads
 FROM arrays a
-LEFT JOIN uploads u ON u.array_id = a.id AND u.status = 'done'
+LEFT JOIN uploads u ON u.array_id = a.id AND u.status IN ('done', 'partial')
 {where}
 GROUP BY a.id, a.serial, a.model, a.name
 ORDER BY coalesce(a.name, a.serial)

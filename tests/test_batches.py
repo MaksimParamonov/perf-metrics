@@ -55,6 +55,8 @@ def test_duplicate_in_batch_and_reupload_skipped(client, day1_archive, tmp_path)
     assert again["uploads"][0]["status"] == "skipped"
     batch = client.get(f"/api/batches/{again['batch_id']}").json()
     assert batch["complete"] is True and batch["counts"] == {"skipped": 1}
+    assert batch["uploads"][0]["started_at"] is None  # never processed: no time shown
+    assert batch["uploads"][0]["duration_sec"] is None
     detail = client.get(f"/api/uploads/{body['uploads'][0]['upload_id']}").json()
     assert detail["points"] == 90
 
@@ -92,3 +94,40 @@ def test_recover_after_restart(tmp_path: Path, day1_archive: Path) -> None:
         gone = client.get(f"/api/uploads/{lost_id}").json()
     assert ok["status"] == "done"
     assert gone["status"] == "failed" and "restart" in gone["error"]
+
+
+def test_partial_upload_keeps_data_and_can_be_completed(client, day1_archive, monkeypatch) -> None:
+    """A failure after the first committed flush: the upload is 'partial' with the points it
+    kept, the array shows its data, and uploading the same file again completes it."""
+    import functools
+
+    import app.ingest.loader as loader
+    import app.services.uploads as uploads
+
+    real, calls = loader.load_csv, {"n": 0}
+
+    def flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 5:
+            raise RuntimeError("disk full")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(loader, "load_csv", flaky)
+    monkeypatch.setattr(
+        uploads, "IngestOptions", functools.partial(uploads.IngestOptions, flush_rows=1)
+    )
+    [u] = upload(client, day1_archive)["uploads"]
+    detail = client.get(f"/api/uploads/{u['upload_id']}").json()
+    assert detail["status"] == "partial"
+    assert 0 < detail["points"] < 90
+    assert "disk full" in detail["error"] and "upload the file again" in detail["error"]
+    [array] = client.get("/api/arrays").json()
+    assert array["uploads"] == 1 and array["data_from"]
+
+    monkeypatch.setattr(loader, "load_csv", real)
+    [again] = upload(client, day1_archive)["uploads"]
+    assert again["status"] == "queued"  # a partial upload is not a duplicate
+    done = client.get(f"/api/uploads/{again['upload_id']}").json()
+    assert done["status"] == "done" and done["points"] == 90
+    with client.app.state.db.read() as cur:
+        assert cur.execute("SELECT count(*) FROM metrics").fetchone()[0] == 90

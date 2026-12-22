@@ -16,10 +16,16 @@ class Settings(BaseSettings):
     # Hours between automatic cleanups (also run at startup); 0 = only on demand.
     cleanup_interval_hours: int = 24
     max_upload_mb: int = 2048
+    # DuckDB memory limit (e.g. 8GB, 512MB); beyond it DuckDB spills to disk. Empty = DuckDB's
+    # default (80% of RAM), which a large Export Tool 1 ingest can use up.
+    duckdb_memory_limit: str = "8GB"
     max_extract_mb: int = 8192
     max_archive_entries: int = 20000
-    # Comma-separated category folder names that ingest skips entirely.
+    # Comma-separated category folder names that ingest skips entirely (Export Tool 2).
     skip_categories: str = "LU"
+    # Export Tool 1 categories not imported by default; an upload can
+    # include some of them (upload form "Include LU", CLI --include LU).
+    et1_skip_categories: str = "LU,PhyLDEV,PhyProcDetail,RCLU,URLU,RCLDEV,URLDEV"
     # Metrics with more objects than this get the object picker (paging, sorting, Select top N).
     topn_threshold: int = 10
     # Default visible metrics per category; e.g. a mounted ConfigMap in a cluster.
@@ -39,7 +45,16 @@ class Settings(BaseSettings):
 
     @property
     def skipped_categories(self) -> frozenset[str]:
-        return frozenset(c.strip() for c in self.skip_categories.split(",") if c.strip())
+        return parse_categories(self.skip_categories)
+
+    @property
+    def et1_skipped_categories(self) -> frozenset[str]:
+        return parse_categories(self.et1_skip_categories)
+
+
+def parse_categories(value: str | None) -> frozenset[str]:
+    """'LU, PG' → {'LU', 'PG'}; empty → no categories."""
+    return frozenset(c.strip() for c in (value or "").split(",") if c.strip())
 
 
 @lru_cache

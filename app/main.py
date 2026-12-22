@@ -29,18 +29,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
-        db = Database(settings.db_file)
+        db = Database(settings.db_file, settings.duckdb_memory_limit or None)
         cfg = visibility_svc.load_config(settings.metrics_config)
+        known: dict[str, dict[str, set[str]]] = {"et1": {}, "et2": {}}
         with db.read() as cur:
-            known: dict[str, set[str]] = {}
-            for category, metric in cur.execute(
-                "SELECT category, metric FROM metric_catalog"
+            for source, category, metric in cur.execute(
+                "SELECT source, category, metric FROM metric_catalog"
             ).fetchall():
-                known.setdefault(category, set()).add(metric)
+                known.setdefault(source, {}).setdefault(category, set()).add(metric)
         for category, names in derived.names_by_category().items():
-            if category in known:  # only where data exists, else every name would be "missing"
-                known[category].update(names)
-        visibility_svc.check_known_metrics(cfg, known)
+            if category in known["et2"]:  # only where data exists, else all would be "missing"
+                known["et2"][category].update(names)
+        for source in ("et2", "et1"):
+            visibility_svc.check_known_metrics(cfg, known[source], source)
         app.state.visibility = cfg
         app.state.thresholds = thresholds_svc.load_config(settings.thresholds_config)
         service = UploadService(db, settings)

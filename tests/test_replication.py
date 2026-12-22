@@ -1,6 +1,6 @@
 """TrueCopy / UR with synthetic data (real metric names, placeholder IDs and values).
 
-Both real B85 exports have these files header-only; not verified on real data yet.
+Not checked against real replication data yet.
 Fixture: tests/fixtures/export_replication (see tests/fixtures/README.md).
 """
 

@@ -1,4 +1,5 @@
-"""Regression checks on the real exports in example/ (git-ignored, never committed).
+"""Regression checks on the real ET2 exports in example/ or example/export_tool2/ (git-ignored,
+never committed; PM_EXAMPLES_DIR overrides the folder).
 
 Run with `uv run pytest -m slow`; skipped when the archives are absent. Both archives are
 ingested once (~40 s); each category then gets random spot-checks of stored values against
@@ -12,15 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from app.config import Settings
 from app.db.connection import Database
 from app.ingest.archive import ExportArchive, Limits
 from app.ingest.loader import IngestOptions, ingest_archive
 from app.services.query import unit_of
-from tests.conftest import EXAMPLES
+from tests.conftest import ET2_EXAMPLES
 
 pytestmark = pytest.mark.slow
 
-ARCHIVES = sorted(EXAMPLES.glob("*.zip"))
+ARCHIVES = ET2_EXAMPLES
 LIMITS = Limits(max_total_bytes=8192 * 1024 * 1024, max_entries=20000)
 SPOT_CHECKS = 3
 
@@ -31,7 +33,7 @@ if not ARCHIVES:
 @pytest.fixture(scope="module")
 def loaded(tmp_path_factory) -> dict:
     tmp = tmp_path_factory.mktemp("real")
-    db = Database(tmp / "real.duckdb")
+    db = Database(tmp / "real.duckdb", Settings().duckdb_memory_limit)
     opts = IngestOptions(limits=LIMITS, skip_categories=frozenset({"LU"}))
     results = [ingest_archive(db, a, tmp / "work", opts) for a in ARCHIVES]
     yield {"db": db, "results": results, "tmp": tmp}

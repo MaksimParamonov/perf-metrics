@@ -1,7 +1,9 @@
 """Metric visibility: defaults from config/metrics.yaml, user overrides in the DB.
 
-Effective visibility of (category, subcategory, metric):
+Effective visibility of (category, subcategory, metric) of one export format (`source`):
   DB override → YAML subcategory list (if that subcategory has one) → YAML category list → hidden.
+Export Tool 2 categories are at the top level of the YAML; Export Tool 1 categories sit under
+the top-level key `et1:` in the same format.
 """
 
 import logging
@@ -26,10 +28,19 @@ class CategoryDefaults:
     subcategories: dict[str, list[str]] = field(default_factory=dict)
 
 
+ET1, ET2 = "et1", "et2"
+
+
 @dataclass
 class VisibilityConfig:
     categories: dict[str, CategoryDefaults] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    et1: "VisibilityConfig | None" = None  # the `et1:` section
+
+    def for_source(self, source: str) -> "VisibilityConfig":
+        if source == ET1:
+            return self.et1 or VisibilityConfig()
+        return self
 
     def file_value(self, category: str, subcategory: str, metric: str) -> bool | None:
         """Visibility from the YAML, or None when the YAML says nothing about this metric."""
@@ -66,6 +77,20 @@ def parse_config(text: str, source: str = "metrics.yaml") -> VisibilityConfig:
     if not isinstance(data, dict):
         cfg.warnings.append(f"{source}: top level must be a mapping of categories; ignored")
         return cfg
+    et1 = data.pop(ET1, None)
+    _parse_categories(data, source, cfg)
+    if et1 is not None:
+        cfg.et1 = VisibilityConfig()
+        if isinstance(et1, dict):
+            _parse_categories(et1, f"{source}: et1", cfg.et1)
+        else:
+            cfg.warnings.append(f"{source}: 'et1' must be a mapping of categories; ignored")
+        cfg.warnings.extend(cfg.et1.warnings)
+        cfg.et1.warnings = []
+    return cfg
+
+
+def _parse_categories(data: dict, source: str, cfg: VisibilityConfig) -> None:
     for category, body in data.items():
         where = f"{source}: {category}"
         if not isinstance(body, dict):
@@ -92,7 +117,6 @@ def parse_config(text: str, source: str = "metrics.yaml") -> VisibilityConfig:
             else:
                 cfg.warnings.append(f"{where}: unknown key '{key}'; ignored")
         cfg.categories[str(category)] = cat
-    return cfg
 
 
 def load_config(path: Path) -> VisibilityConfig:
@@ -106,10 +130,13 @@ def load_config(path: Path) -> VisibilityConfig:
     return cfg
 
 
-def check_known_metrics(cfg: VisibilityConfig, known: dict[str, set[str]]) -> list[str]:
+def check_known_metrics(
+    cfg: VisibilityConfig, known: dict[str, set[str]], source: str = ET2
+) -> list[str]:
     """Warn about YAML metric names never seen in loaded data (only for categories with data)."""
     warnings = []
-    for category, cat in cfg.categories.items():
+    prefix = "et1: " if source == ET1 else ""
+    for category, cat in cfg.for_source(source).categories.items():
         seen = known.get(category)
         if not seen:
             continue
@@ -117,7 +144,7 @@ def check_known_metrics(cfg: VisibilityConfig, known: dict[str, set[str]]) -> li
         for sub_names in cat.subcategories.values():
             names.extend(sub_names)
         for name in sorted(set(names) - seen):
-            warnings.append(f"{category}: metric '{name}' not found in loaded data")
+            warnings.append(f"{prefix}{category}: metric '{name}' not found in loaded data")
     for warning in warnings:
         log.warning("Metric visibility config: %s", warning)
     return warnings
@@ -126,28 +153,38 @@ def check_known_metrics(cfg: VisibilityConfig, known: dict[str, set[str]]) -> li
 # ---------------------------------------------------------------- DB side
 
 
-def overrides(db: Database) -> dict[Key, bool]:
+def overrides(db: Database, source: str = ET2) -> dict[Key, bool]:
     with db.read() as cur:
         rows = cur.execute(
-            "SELECT category, subcategory, metric, visible FROM metric_visibility"
+            "SELECT category, subcategory, metric, visible FROM metric_visibility WHERE source = ?",
+            [source],
         ).fetchall()
     return {(c, s, m): v for c, s, m, v in rows}
 
 
-def known_triples(db: Database, extra: Iterable[Key] = ()) -> set[Key]:
-    """Every (category, subcategory, metric) seen in any array, plus `extra`."""
+def known_triples(db: Database, extra: Iterable[Key] = (), source: str = ET2) -> set[Key]:
+    """Every (category, subcategory, metric) of `source` seen in any array, plus `extra`."""
     with db.read() as cur:
-        rows = cur.execute("SELECT DISTINCT category, subcategory, metric FROM series").fetchall()
+        rows = cur.execute(
+            "SELECT DISTINCT category, subcategory, metric FROM series WHERE source = ?", [source]
+        ).fetchall()
     return {tuple(r) for r in rows} | set(extra)
 
 
-def effective(cfg: VisibilityConfig, ovr: dict[Key, bool], key: Key) -> tuple[bool, str]:
+def effective(
+    cfg: VisibilityConfig, ovr: dict[Key, bool], key: Key, source: str = ET2
+) -> tuple[bool, str]:
     if key in ovr:
         return ovr[key], "override"
-    value = cfg.file_value(*key)
+    value = cfg.for_source(source).file_value(*key)
     if value is not None:
         return value, "file"
     return False, "default"
+
+
+def _keys(db: Database, cfg: VisibilityConfig, extra: Iterable[Key], source: str) -> set[Key]:
+    derived_keys = derived.triples(db) if source == ET2 else set()
+    return known_triples(db, extra, source) | derived_keys | set(overrides(db, source))
 
 
 def listing(
@@ -156,45 +193,52 @@ def listing(
     category: str | None = None,
     subcategory: str | None = None,
     extra: Iterable[Key] = (),
+    source: str = ET2,
 ) -> list[dict]:
-    ovr = overrides(db)
-    keys = known_triples(db, extra) | derived.triples(db) | set(ovr)
+    """Effective visibility of one export format. `source` in each row is where the value
+    comes from (override | file | default), not the export format."""
+    ovr = overrides(db, source)
     rows = []
-    for key in sorted(keys):
+    for key in sorted(_keys(db, cfg, extra, source)):
         c, s, m = key
         if category is not None and c != category:
             continue
         if subcategory is not None and s != subcategory:
             continue
-        visible, source = effective(cfg, ovr, key)
+        visible, origin = effective(cfg, ovr, key, source)
         rows.append(
-            {"category": c, "subcategory": s, "metric": m, "visible": visible, "source": source}
+            {"category": c, "subcategory": s, "metric": m, "visible": visible, "source": origin}
         )
     return rows
 
 
-def set_many(db: Database, cfg: VisibilityConfig, items: list[dict]) -> int:
+def set_many(db: Database, cfg: VisibilityConfig, items: list[dict], source: str = ET2) -> int:
     """Store overrides. An override equal to the file default is removed instead of stored."""
+    defaults = cfg.for_source(source)
     with db.transaction(exclusive=False) as cur:
         for item in items:
             key = (item["category"], item.get("subcategory") or "", item["metric"])
             cur.execute(
                 "DELETE FROM metric_visibility "
-                "WHERE category = ? AND subcategory = ? AND metric = ?",
-                list(key),
+                "WHERE source = ? AND category = ? AND subcategory = ? AND metric = ?",
+                [source, *key],
             )
-            if bool(item["visible"]) != cfg.default(*key):
+            if bool(item["visible"]) != defaults.default(*key):
                 cur.execute(
-                    "INSERT INTO metric_visibility VALUES (?, ?, ?, ?)", [*key, item["visible"]]
+                    "INSERT INTO metric_visibility "
+                    "(source, category, subcategory, metric, visible) VALUES (?, ?, ?, ?, ?)",
+                    [source, *key, item["visible"]],
                 )
     return len(items)
 
 
-def reset(db: Database, category: str | None = None, subcategory: str | None = None) -> int:
-    sql = "DELETE FROM metric_visibility"
-    params: list = []
+def reset(
+    db: Database, category: str | None = None, subcategory: str | None = None, source: str = ET2
+) -> int:
+    sql = "DELETE FROM metric_visibility WHERE source = ?"
+    params: list = [source]
     if category is not None:
-        sql += " WHERE category = ?"
+        sql += " AND category = ?"
         params.append(category)
         if subcategory is not None:
             sql += " AND subcategory = ?"
@@ -203,16 +247,15 @@ def reset(db: Database, category: str | None = None, subcategory: str | None = N
         return len(cur.execute(sql + " RETURNING 1", params).fetchall())
 
 
-def export_yaml(db: Database, cfg: VisibilityConfig, extra: Iterable[Key] = ()) -> str:
-    """Effective settings in the config/metrics.yaml format.
-
-    Per category the most common visible set across its subcategories becomes `visible`;
-    subcategories with a different set get their own entry. Loading the result as the YAML
-    (with no overrides) gives the same effective visibility."""
-    ovr = overrides(db)
-    keys = known_triples(db, extra) | derived.triples(db) | set(ovr)
+def _export_section(
+    db: Database, cfg: VisibilityConfig, extra: Iterable[Key], source: str
+) -> dict[str, dict]:
+    """Effective settings of one export format as {category: {visible, subcategories}}."""
+    defaults = cfg.for_source(source)
+    ovr = overrides(db, source)
+    keys = _keys(db, cfg, extra, source)
     # YAML-only names (metrics not in data yet) are kept so an export does not drop them.
-    for c, cat in cfg.categories.items():
+    for c, cat in defaults.categories.items():
         subs = {s for (kc, s, _) in keys if kc == c} or {""}
         for s in subs:
             names = cat.subcategories.get(s, cat.visible or [])
@@ -222,11 +265,11 @@ def export_yaml(db: Database, cfg: VisibilityConfig, extra: Iterable[Key] = ()) 
         c, s, m = key
         sub_sets = by_cat.setdefault(c, {})
         sub_sets.setdefault(s, [])
-        if effective(cfg, ovr, key)[0]:
+        if effective(cfg, ovr, key, source)[0]:
             sub_sets[s].append(m)
 
     def ordered(category: str, names: Iterable[str]) -> list[str]:
-        cat = cfg.categories.get(category)
+        cat = defaults.categories.get(category)
         hint = list(cat.visible or []) if cat else []
         rank = {n: i for i, n in enumerate(hint)}
         return sorted(set(names), key=lambda n: (rank.get(n, len(rank)), n))
@@ -235,13 +278,26 @@ def export_yaml(db: Database, cfg: VisibilityConfig, extra: Iterable[Key] = ()) 
     for c in sorted(by_cat):
         sub_sets = {s: tuple(ordered(c, names)) for s, names in by_cat[c].items()}
         common, _ = Counter(sub_sets.values()).most_common(1)[0]
-        if not any(sub_sets.values()) and c not in cfg.categories:
+        if not any(sub_sets.values()) and c not in defaults.categories:
             continue  # nothing visible and nothing configured: leave the category out
         entry: dict = {"visible": list(common)}
         diff = {s: list(v) for s, v in sorted(sub_sets.items()) if v != common and s}
         if diff:
             entry["subcategories"] = {s: {"visible": v} for s, v in diff.items()}
         out[c] = entry
+    return out
+
+
+def export_yaml(db: Database, cfg: VisibilityConfig, extra: Iterable[Key] = ()) -> str:
+    """Effective settings of both formats in the config/metrics.yaml format.
+
+    Per category the most common visible set across its subcategories becomes `visible`;
+    subcategories with a different set get their own entry. Loading the result as the YAML
+    (with no overrides) gives the same effective visibility. ET1 goes under `et1:`."""
+    out = _export_section(db, cfg, extra, ET2)
+    et1 = _export_section(db, cfg, (), ET1)
+    if et1:
+        out[ET1] = et1
     header = (
         "# Exported effective metric visibility (defaults + UI overrides).\n"
         "# Save as config/metrics.yaml to make these the defaults.\n"

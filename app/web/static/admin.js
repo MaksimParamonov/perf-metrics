@@ -3,13 +3,17 @@
 // Array list page: storage info, retention cleanup and data deletion.
 (() => {
   const info = document.getElementById("storage-info");
+  const sizeInfo = document.getElementById("storage-size");
   const cleanupBtn = document.getElementById("run-cleanup");
   const cleanupMsg = document.getElementById("cleanup-msg");
 
   const day = (iso) => (iso ? iso.slice(0, 10) : "");
   const stamp = (iso) => (iso ? iso.replace("T", " ").slice(0, 16) : "");
   const num = (n) => Number(n).toLocaleString("en-US");
-  const mb = (bytes) => `${(bytes / 2 ** 20).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB`;
+  const size = (b) =>
+    b >= 2 ** 30
+      ? `${(b / 2 ** 30).toFixed(2)} GB`
+      : `${(b / 2 ** 20).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB`;
 
   async function api(method, url, body) {
     const resp = await fetch(url, {
@@ -29,9 +33,10 @@
     return resp.json();
   }
 
+  // Retention counts from when an upload was loaded, not from the data's own dates.
   function tier(label, days, cutoff) {
     return days > 0
-      ? `${label}: kept ${days} days (older than ${day(cutoff)} is removed).`
+      ? `${label}: kept ${days} days after upload (uploads loaded before ${day(cutoff)} lose it).`
       : `${label}: kept forever.`;
   }
 
@@ -48,12 +53,24 @@
       const last = s.last_cleanup
         ? ` Last cleanup ${stamp(s.last_cleanup.finished_at)}: ${removed(s.last_cleanup)}.`
         : "";
+      const free = s.free_bytes > 0
+        ? ` ${size(s.free_bytes)} of it is free space left by deletions: reused by later` +
+          " uploads, or returned to the disk by the CLI command compact (server stopped)."
+        : "";
+      sizeInfo.textContent =
+        `Database ${size(s.db_bytes)} (${s.db_file}): data ${size(s.used_bytes)}, ` +
+        `${num(s.raw_rows)} raw rows, ${num(s.hourly_rows)} hourly rows.${free} ` +
+        `DuckDB memory limit ${s.memory_limit}.`;
       info.textContent =
         `${tier("Raw per-minute data", s.raw_retention_days, s.cutoffs.raw)} ` +
-        `${tier("Hourly rollups", s.hourly_retention_days, s.cutoffs.hourly)} ${auto}${last} ` +
-        `DB file ${mb(s.db_bytes)}: ${num(s.raw_rows)} raw rows, ${num(s.hourly_rows)} hourly rows.`;
+        `${tier("Hourly rollups", s.hourly_retention_days, s.cutoffs.hourly)} ${auto}${last}`;
+      document.querySelectorAll("[data-size-array]").forEach((td) => {
+        const a = s.arrays[td.dataset.sizeArray];
+        td.textContent = a ? size(a.est_bytes) : "0 MB";
+        if (a) td.title = `${num(a.raw_rows)} raw rows, ${num(a.hourly_rows)} hourly rows`;
+      });
     } catch (err) {
-      info.textContent = `Storage info unavailable: ${err.message}`;
+      sizeInfo.textContent = `Storage info unavailable: ${err.message}`;
     }
   }
 

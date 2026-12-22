@@ -23,7 +23,8 @@ CREATE TEMP TABLE IF NOT EXISTS staging (
     metric      VARCHAR NOT NULL,
     object_id   VARCHAR,
     ts          TIMESTAMP,
-    value       DOUBLE
+    value       DOUBLE,
+    interval_sec INTEGER            -- sampling of the file, when the file states it (ET1)
 )
 """
 
@@ -69,7 +70,8 @@ def load_csv(cur: duckdb.DuckDBPyConnection, path: Path, mf: MetricFile) -> Pars
             SELECT ?, ?, ?,
                    trim(ID),
                    try_strptime(Date || ' ' || Time, '%Y/%m/%d %H:%M'),
-                   TRY_CAST(trim(V) AS DOUBLE)
+                   TRY_CAST(trim(V) AS DOUBLE),
+                   NULL
             FROM read_csv(?, header = true, auto_detect = false, delim = ',', quote = '"',
                           escape = '"', encoding = 'utf-8',
                           columns = {'Date': 'VARCHAR', 'Time': 'VARCHAR',

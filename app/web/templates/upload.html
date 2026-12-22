@@ -5,7 +5,7 @@
   <h1>Upload archives</h1>
   <form id="upload-form" class="card">
     <label id="drop" class="dropzone" for="files">
-      <input id="files" name="files" type="file" accept=".zip" multiple hidden>
+      <input id="files" name="files" type="file" accept=".zip,.csv" multiple hidden>
       <strong>Drop export archives here</strong>
       <span class="muted">or click to choose files (several at once is fine, e.g. a whole week)</span>
       <span id="picked" class="picked"></span>
@@ -17,6 +17,19 @@
         {% for a in arrays %}<option value="{{ a.id }}">{{ a.display_name }}</option>{% endfor %}
       </select>
       <span class="muted">Only used if an archive has no usable metadata.</span>
+    </div>
+    <div class="form-row">
+      <label for="format">Format</label>
+      <select id="format" name="format">
+        <option value="auto">Detect automatically (recommended)</option>
+        <option value="et2">Export Tool 2</option>
+        <option value="et1">Export Tool 1</option>
+      </select>
+      <span class="muted">A forced format that does not match the file fails; it never falls back.</span>
+    </div>
+    <div class="form-row">
+      <label for="include-lu"><input id="include-lu" type="checkbox"> Include LU</label>
+      <span class="muted">LU (per host path) is skipped by default: slow and large. Include it to check load skew across ports.</span>
     </div>
     <div class="form-row">
       <button id="submit" class="btn primary" type="submit" disabled>Upload</button>
@@ -31,7 +44,7 @@
     </div>
     <div class="progress"><div id="batch-bar"></div></div>
     <table class="table">
-      <thead><tr><th>File</th><th>Status</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
+      <thead><tr><th>File</th><th>Status</th><th class="num" title="Processing time (queue wait not included)">Time</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
       <tbody id="batch-rows"></tbody>
     </table>
   </section>
@@ -39,10 +52,10 @@
   <section class="card">
     <h2>Recent uploads</h2>
     <table class="table">
-      <thead><tr><th>#</th><th>File</th><th>Status</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
+      <thead><tr><th>#</th><th>File</th><th>Status</th><th class="num" title="Processing time (queue wait not included)">Time</th><th class="num">Points</th><th>Period</th><th>Details</th></tr></thead>
       <tbody id="recent-rows"></tbody>
     </table>
   </section>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/upload.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ static('upload.js') }}"></script>{% endblock %}

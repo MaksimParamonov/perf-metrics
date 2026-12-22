@@ -28,7 +28,7 @@ CREATE TABLE uploads (
     period_from  TIMESTAMP,
     period_to    TIMESTAMP,
     interval_sec INTEGER,
-    status       VARCHAR NOT NULL,              -- queued|processing|done|failed|skipped|needs_array
+    status       VARCHAR NOT NULL,              -- queued|processing|done|partial|failed|skipped|needs_array
     points       BIGINT DEFAULT 0,
     error        VARCHAR,
     created_at   TIMESTAMP DEFAULT current_timestamp,

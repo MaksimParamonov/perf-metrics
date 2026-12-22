@@ -24,7 +24,7 @@ Or with pip: `pip install uv`.
 ## Install
 
 ```bash
-git clone https://github.com/maximus2581/perf-metrics.git perf-metrics
+git clone https://github.com/MaksimParamonov/perf-metrics.git perf-metrics
 cd perf-metrics
 uv sync --no-dev
 ```

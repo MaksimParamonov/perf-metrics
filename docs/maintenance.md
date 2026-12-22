@@ -2,7 +2,7 @@
 
 ## Automatic cleanup
 
-Two retention settings control how long data stays (see [configuration.md](configuration.md#retention)):
+Two retention settings control how long data stays after its upload (see [configuration.md](configuration.md#retention)):
 
 | Tier | Setting | Default |
 |---|---|---|
@@ -13,22 +13,20 @@ Two retention settings control how long data stays (see [configuration.md](confi
 
 The cleanup runs at startup and then every `PM_CLEANUP_INTERVAL_HOURS` (default 24; `0` turns it off). Each run:
 
-1. Removes raw samples older than the raw cutoff. Charts of those days are then drawn from hourly data.
-2. Removes raw and hourly data older than the hourly cutoff, and objects with no data left.
-3. Marks uploads whose whole period was removed as **Data deleted**. The same file can be uploaded again.
-   Uploads that are only partly removed keep their status; their period starts at the cutoff.
+1. Removes the raw samples of uploads made before the raw cutoff, unless a newer upload covers the same time.
+   Charts of those days are then drawn from hourly data, and the same file can be uploaded again to get the
+   1-minute data back.
+2. Removes raw and hourly data of uploads made before the hourly cutoff (again unless a newer upload covers it),
+   and objects with no data left; those uploads are marked **Data deleted**.
 
-Cutoffs are whole days back from today's midnight in the server's local time. Cleanup and uploads never run
-at the same time; one waits for the other.
-
-**First start on old data:** if you load archives older than the raw retention, or turn on the app after a long
-break, the first cleanup removes their per-minute detail. To keep it, raise `PM_RAW_RETENTION_DAYS` (or set it
-to `0`) before starting.
+Cutoffs are whole days back from today's midnight in the server's local time, and they apply to the **upload
+time**, not to the dates in the data: an archive of a past period loaded today is kept like a fresh one. Cleanup
+and uploads never run at the same time; one waits for the other.
 
 Run the cleanup by hand:
 
 - In the browser: array list → **Storage** card → **Run cleanup now**. The card also shows the settings, the
-  current cutoffs, the DB size, row counts and the last run.
+  current cutoffs, the DB size (used and free space), row counts and the last run.
 - Command line (server stopped): `uv run python -m app.cli retention`.
 
 ## Delete data by hand
@@ -68,7 +66,10 @@ Measured on one VSP One B85 array with 1-minute sampling and LU skipped:
 | Hourly, per day | about 5 MB |
 | One array at the defaults (14 days raw + 365 days hourly) | about 0.85 + 1.9 ≈ **2.7 GB** |
 
-Smaller arrays (fewer ports, LDEVs, MPUs) need proportionally less.
+Smaller arrays (fewer ports, LDEVs, MPUs) need proportionally less. An Export Tool 1 day of a large array (default
+skip list) takes about 0.4 GB raw, so 14 days are about 5.5 GB.
+
+The header of every page shows the current DB file size; the array list shows an estimate per array.
 
 The DB file **does not shrink** after cleanup or deletion. The freed space is reused by later uploads, so the
 size levels off. To give space back to the disk after a large deletion:

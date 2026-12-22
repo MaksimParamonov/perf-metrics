@@ -59,36 +59,37 @@ def delete_upload(db: Database, upload_id: int) -> dict[str, int]:
     mark the upload `deleted`, so the same file can be loaded again."""
     with db.transaction() as cur:
         row = cur.execute(
-            "SELECT array_id, status, period_from, period_to FROM uploads WHERE id = ?",
+            "SELECT array_id, status, period_from, period_to, coalesce(source, 'et2') "
+            "FROM uploads WHERE id = ?",
             [upload_id],
         ).fetchone()
         if row is None:
             raise NotFound(f"upload {upload_id} not found")
-        array_id, status, lo, hi = row
-        if status != "done":
+        array_id, status, lo, hi, source = row
+        if status not in ("done", "partial"):
             raise Conflict(f"upload {upload_id} is {status}; only loaded uploads have data")
         out = {"raw_rows": 0, "hourly_rows": 0, "series": 0}
         if lo is not None:
             out["raw_rows"] = cur.execute(
                 "DELETE FROM metrics WHERE ts BETWEEN ? AND ? "
-                "AND series_id IN (SELECT id FROM series WHERE array_id = ?)",
-                [lo, hi, array_id],
+                "AND series_id IN (SELECT id FROM series WHERE array_id = ? AND source = ?)",
+                [lo, hi, array_id, source],
             ).fetchone()[0]
             hourly_before = cur.execute("SELECT count(*) FROM metrics_hourly").fetchone()[0]
             cur.execute(TOUCHED_DDL)
             cur.execute(
-                "INSERT INTO touched SELECT DISTINCT category, subcategory, metric, ?, ? "
-                "FROM series WHERE array_id = ?",
-                [lo, hi, array_id],
+                "INSERT INTO touched SELECT DISTINCT source, category, subcategory, metric, ?, ? "
+                "FROM series WHERE array_id = ? AND source = ?",
+                [lo, hi, array_id, source],
             )
             rebuild_touched(cur, array_id, keep_edges=False)
             cur.execute("DROP TABLE IF EXISTS touched")
             hourly_after = cur.execute("SELECT count(*) FROM metrics_hourly").fetchone()[0]
             out["hourly_rows"] = hourly_before - hourly_after
             out["series"] = cur.execute(
-                "DELETE FROM series s WHERE array_id = ? AND NOT EXISTS "
+                "DELETE FROM series s WHERE array_id = ? AND source = ? AND NOT EXISTS "
                 "(SELECT 1 FROM metrics_hourly h WHERE h.series_id = s.id)",
-                [array_id],
+                [array_id, source],
             ).fetchone()[0]
         cur.execute(
             "UPDATE uploads SET status = 'deleted', error = 'data deleted by user' WHERE id = ?",

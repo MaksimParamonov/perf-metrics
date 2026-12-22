@@ -32,7 +32,7 @@ MPU:
   visible: [Utilization_Rate]
 
 ParityGroup:
-  visible: [Utilization_Rate]   # the I/O metrics are header-only on the B85 samples
+  visible: [Utilization_Rate]   # the I/O metrics can be header-only
 
 Port:
   visible: [Total_IOPS, Total_Transfer_Rate, Total_Response_Time, Read_Response_Time, Write_Response_Time, Block_Size]
@@ -54,3 +54,26 @@ PortError:
     - Discarded_Frame_Count
     - TCP_Retransmit_Timer_Expired_Count
     - MAC_CRC_Error_Count
+
+# Export Tool 1: same format, native ET1 metric names.
+et1:
+  LDEVEachOfCU:
+    visible: [LDEV_IOPS, LDEV_Read_IOPS, LDEV_Write_IOPS, LDEV_Response, LDEV_Read_Response, LDEV_Write_Response, LDEV_TransRate, LDEV_Read_Hit]
+  PhyProc:
+    visible: [PHY_Short_MP, PHY_Long_MP]
+  PhyMPU:
+    visible: [PHY_Short_Cache_Usage_Rate, PHY_Short_Write_Pending_Rate]
+  Port:
+    visible: [Port_IOPS, Port_KBPS, Port_Response]
+  PG:
+    visible: [PG_IOPS, PG_Response, PG_TransRate]
+  PhyPG:
+    visible: [PHY_Short_PG]
+  URJNL:
+    visible: [URJNL_Write_Transfer, URJNL_M-JNL_Asynchronous_Copy_Response, URJNL_M-JNL_Data_Used_Rate]
+  UniversalReplicator:
+    visible: [Write Transfer, Write Record, M-JNL Asynchronous Copy Response]
+  RemoteCopy:
+    visible: [All RIO, Update Copy Transfer, Update Copy Response, Pair Synchronized]
+  LU:
+    visible: [LU_IOPS, LU_Response, LU_TransRate]

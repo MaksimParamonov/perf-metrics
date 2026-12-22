@@ -3,6 +3,7 @@
   import <file|folder> [...]  load archives without the browser (same queue and dedup as uploads)
   stats                       arrays, uploads, row counts, DB size
   retention                   apply PM_RAW_RETENTION_DAYS / PM_HOURLY_RETENTION_DAYS now
+                              (counted from when each upload was loaded)
   delete-array ID --yes       delete an array with all its data
   delete-upload ID --yes      delete the data of one upload's period
   purge --before DATE [--array ID] --yes
@@ -22,10 +23,11 @@ from pathlib import Path
 
 import duckdb
 
-from app.config import get_settings
+from app.config import get_settings, parse_categories
 from app.db.compact import CompactError, compact
 from app.db.connection import Database
 from app.ingest.archive import ArchiveError, Limits
+from app.ingest.detect import AUTO, FORMATS
 from app.ingest.profile import format_table, profile_archive
 from app.services import deletion
 from app.services.retention import run_cleanup
@@ -38,7 +40,9 @@ def _collect(paths: list[str]) -> list[Path]:
         p = Path(raw)
         if p.is_dir():
             files.extend(
-                sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".zip")
+                sorted(
+                    f for f in p.iterdir() if f.is_file() and f.suffix.lower() in (".zip", ".csv")
+                )
             )
         elif p.is_file():
             files.append(p)
@@ -50,11 +54,21 @@ def _collect(paths: list[str]) -> list[Path]:
 def _open_db() -> Database:
     settings = get_settings()
     try:
-        return Database(settings.db_file)
+        return Database(settings.db_file, settings.duckdb_memory_limit or None)
     except duckdb.IOException as exc:
         sys.exit(
             f"Cannot open {settings.db_file}: {exc}\nIs the web server running? Stop it first."
         )
+
+
+def _duration(sec: float) -> str:
+    """Processing time as "45 s", "2 min 05 s", "1 h 03 min"."""
+    s = round(sec)
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
 def cmd_import(args: argparse.Namespace) -> int:
@@ -68,7 +82,11 @@ def cmd_import(args: argparse.Namespace) -> int:
     try:
         handles = [f.open("rb") for f in files]
         try:
-            batch = service.submit([(f.name, h) for f, h in zip(files, handles, strict=True)])
+            batch = service.submit(
+                [(f.name, h) for f, h in zip(files, handles, strict=True)],
+                fmt=args.format,
+                include=parse_categories(",".join(args.include)),
+            )
         finally:
             for h in handles:
                 h.close()
@@ -81,12 +99,14 @@ def cmd_import(args: argparse.Namespace) -> int:
     failed = 0
     for u in summary["uploads"]:
         line = f"  {u['status']:<11} {u['filename']}"
+        if u["duration_sec"] is not None:
+            line += f"  {_duration(u['duration_sec'])}"
         if u["points"]:
             line += f"  {u['points']:,} points  {u['period_from']} – {u['period_to']}"
         if u["error"]:
             line += f"  ({u['error']})"
         print(line)
-        failed += u["status"] in ("failed", "needs_array")
+        failed += u["status"] in ("failed", "partial", "needs_array")
     print("Counts: " + ", ".join(f"{k} {v}" for k, v in summary["counts"].items()))
     return 1 if failed else 0
 
@@ -108,7 +128,7 @@ def cmd_stats(_: argparse.Namespace) -> int:
             ).fetchall()
             loaded = cur.execute(
                 "SELECT id, array_id, filename, period_from, period_to FROM uploads "
-                "WHERE status = 'done' ORDER BY array_id, period_from"
+                "WHERE status IN ('done', 'partial') ORDER BY array_id, period_from"
             ).fetchall()
     finally:
         db.close()
@@ -134,7 +154,11 @@ def cmd_retention(_: argparse.Namespace) -> int:
     finally:
         db.close()
     for tier, cut in res["cutoffs"].items():
-        print(f"{tier:<7} before {cut:%Y-%m-%d %H:%M}" if cut else f"{tier:<7} kept forever")
+        print(
+            f"{tier:<7} expired for uploads loaded before {cut:%Y-%m-%d %H:%M}"
+            if cut
+            else f"{tier:<7} kept forever"
+        )
     print(
         f"Removed: {res['raw_rows']:,} raw rows, {res['hourly_rows']:,} hourly rows, "
         f"{res['series']:,} series, {res['uploads']} upload(s) marked deleted"
@@ -227,10 +251,23 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="Import archive files or folders of .zip archives")
     imp.add_argument("paths", nargs="+")
+    imp.add_argument(
+        "--format",
+        choices=FORMATS,
+        default=AUTO,
+        help="Export tool that wrote the files: auto (default), et1 or et2",
+    )
+    imp.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="CATEGORY",
+        help="Import a category the settings skip, for these files only (e.g. --include LU)",
+    )
     imp.set_defaults(func=cmd_import)
     st = sub.add_parser("stats", help="Show arrays, uploads and row counts")
     st.set_defaults(func=cmd_stats)
-    rt = sub.add_parser("retention", help="Remove data older than the retention settings now")
+    rt = sub.add_parser("retention", help="Apply retention now (counted from upload time)")
     rt.set_defaults(func=cmd_retention)
     da = sub.add_parser("delete-array", help="Delete an array with all its data")
     da.add_argument("id", type=int, help="Array ID (see `stats`)")

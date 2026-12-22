@@ -12,10 +12,13 @@ from app.ingest.units import sync_catalog
 
 
 class Database:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, memory_limit: str | None = None) -> None:
+        """`memory_limit` (e.g. "8GB"): DuckDB spills to disk beyond it; None = DuckDB's default
+        (80% of RAM), which can starve the machine during a large ET1 ingest."""
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = duckdb.connect(str(path))
+        config = {"memory_limit": memory_limit} if memory_limit else {}
+        self._conn = duckdb.connect(str(path), config=config)
         self.write_lock = threading.Lock()
         migrate(self._conn)
         # Units are derived from rules in code; re-apply them so a rule change needs no re-import.

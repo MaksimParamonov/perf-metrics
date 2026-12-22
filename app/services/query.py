@@ -13,6 +13,7 @@ NICE_BUCKETS = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800,
 ]  # fmt: skip
 MAX_OBJECTS_PER_SERIES_REQUEST = 200
+ET2 = "et2"  # default export format of every query
 
 # (category, subcategory) where objects that are 0 in every metric over the whole history are not
 # listed: the export lists every CLPR slot, but only configured CLPRs carry values.
@@ -23,16 +24,18 @@ class QueryError(ValueError):
     pass
 
 
-def idle_objects(db: Database, array_id: int, category: str, subcategory: str) -> list[str]:
-    """Objects of a HIDE_IDLE subcategory with no value above 0 in any metric, ever.
+def idle_objects(
+    db: Database, array_id: int, category: str, subcategory: str, source: str = ET2
+) -> list[str]:
+    """Objects of a HIDE_IDLE subcategory (ET2) with no value above 0 in any metric, ever.
     Read from the hourly tier: it holds the whole history and is much smaller than raw."""
-    if (category, subcategory) not in HIDE_IDLE:
+    if source != ET2 or (category, subcategory) not in HIDE_IDLE:
         return []
     with db.read() as cur:
         rows = cur.execute(
             """
             SELECT s.object_id FROM series s LEFT JOIN metrics_hourly h ON h.series_id = s.id
-            WHERE s.array_id = ? AND s.category = ? AND s.subcategory = ?
+            WHERE s.array_id = ? AND s.source = 'et2' AND s.category = ? AND s.subcategory = ?
             GROUP BY s.object_id HAVING coalesce(max(h.v_max), 0) <= 0
             ORDER BY s.object_id
             """,
@@ -43,11 +46,13 @@ def idle_objects(db: Database, array_id: int, category: str, subcategory: str) -
 
 def _not_idle(
     db: Database, array_id: int, category: str | None = None, subcategory: str | None = None,
-    alias: str = "",
+    alias: str = "", source: str = ET2,
 ) -> tuple[str, list]:  # fmt: skip
     """`AND ...` condition on `series` columns that drops idle objects (see HIDE_IDLE)."""
     p = f"{alias}." if alias else ""
     sql, params = "", []
+    if source != ET2:
+        return sql, params
     for cat, sub in sorted(HIDE_IDLE):
         if category not in (None, cat) or subcategory not in (None, sub):
             continue
@@ -66,19 +71,41 @@ class SeriesKey:
     category: str
     subcategory: str
     metric: str
+    source: str = ET2
 
 
 def array_interval_sec(db: Database, array_id: int) -> int:
     with db.read() as cur:
         row = cur.execute(
-            "SELECT min(interval_sec) FROM uploads WHERE array_id = ? AND status = 'done'",
+            "SELECT min(interval_sec) FROM uploads "
+            "WHERE array_id = ? AND status IN ('done', 'partial')",
             [array_id],
         ).fetchone()
     return int(row[0] or 60)
 
 
-def categories(db: Database, array_id: int) -> list[dict]:
-    idle_sql, idle_params = _not_idle(db, array_id)
+def sources(db: Database, array_id: int) -> list[str]:
+    """Export formats that have data for the array: et2 first, then et1."""
+    with db.read() as cur:
+        rows = cur.execute(
+            "SELECT DISTINCT source FROM series WHERE array_id = ?", [array_id]
+        ).fetchall()
+    return sorted((r[0] for r in rows), key=lambda s: (s != ET2, s))
+
+
+def series_interval_sec(db: Database, array_id: int, key: SeriesKey) -> int:
+    """Sampling of a metric's series (ET1 files differ: 1 or 15 min); the array's otherwise."""
+    with db.read() as cur:
+        row = cur.execute(
+            "SELECT min(interval_sec) FROM series WHERE array_id = ? AND source = ? "
+            "AND category = ? AND subcategory = ? AND metric = ?",
+            [array_id, key.source, key.category, key.subcategory, key.metric],
+        ).fetchone()
+    return int(row[0]) if row and row[0] else array_interval_sec(db, array_id)
+
+
+def categories(db: Database, array_id: int, source: str = ET2) -> list[dict]:
+    idle_sql, idle_params = _not_idle(db, array_id, source=source)
     with db.read() as cur:
         rows = cur.execute(
             f"""
@@ -86,10 +113,10 @@ def categories(db: Database, array_id: int) -> list[dict]:
                    count(DISTINCT subcategory) FILTER (subcategory <> '') AS subcategories,
                    count(DISTINCT (subcategory, object_id)) AS objects,
                    count(DISTINCT metric) AS metrics
-            FROM series WHERE array_id = ?{idle_sql}
+            FROM series WHERE array_id = ? AND source = ?{idle_sql}
             GROUP BY category ORDER BY category
             """,
-            [array_id, *idle_params],
+            [array_id, source, *idle_params],
         ).fetchall()
     return [
         {"category": c, "has_subcategories": s > 0, "objects": o, "metrics": m}
@@ -97,34 +124,35 @@ def categories(db: Database, array_id: int) -> list[dict]:
     ]
 
 
-def subcategories(db: Database, array_id: int, category: str) -> list[dict]:
-    idle_sql, idle_params = _not_idle(db, array_id, category)
+def subcategories(db: Database, array_id: int, category: str, source: str = ET2) -> list[dict]:
+    idle_sql, idle_params = _not_idle(db, array_id, category, source=source)
     with db.read() as cur:
         rows = cur.execute(
             f"""
             SELECT subcategory, count(DISTINCT object_id), count(DISTINCT metric)
-            FROM series WHERE array_id = ? AND category = ?{idle_sql}
+            FROM series WHERE array_id = ? AND source = ? AND category = ?{idle_sql}
             GROUP BY subcategory ORDER BY subcategory
             """,
-            [array_id, category, *idle_params],
+            [array_id, source, category, *idle_params],
         ).fetchall()
     return [{"subcategory": s, "objects": o, "metrics": m} for s, o, m in rows]
 
 
 def metrics(
-    db: Database, array_id: int, category: str, subcategory: str | None = None
+    db: Database, array_id: int, category: str, subcategory: str | None = None, source: str = ET2
 ) -> list[dict]:
     sql = """
         SELECT s.metric, any_value(c.unit), count(DISTINCT s.object_id)
         FROM series s
-        LEFT JOIN metric_catalog c ON c.category = s.category AND c.metric = s.metric
-        WHERE s.array_id = ? AND s.category = ?
+        LEFT JOIN metric_catalog c
+            ON c.source = s.source AND c.category = s.category AND c.metric = s.metric
+        WHERE s.array_id = ? AND s.source = ? AND s.category = ?
     """
-    params: list = [array_id, category]
+    params: list = [array_id, source, category]
     if subcategory is not None:
         sql += " AND s.subcategory = ?"
         params.append(subcategory)
-    idle_sql, idle_params = _not_idle(db, array_id, category, subcategory, alias="s")
+    idle_sql, idle_params = _not_idle(db, array_id, category, subcategory, "s", source)
     sql += idle_sql + " GROUP BY s.metric ORDER BY s.metric"
     params += idle_params
     with db.read() as cur:
@@ -133,7 +161,7 @@ def metrics(
     # Derived metrics where both sources exist.
     counts: dict[str, int] = {}
     units: dict[str, str] = {}
-    for d, _, n in derived.available(db, array_id, category, subcategory):
+    for d, _, n in derived.available(db, array_id, category, subcategory, source):
         counts[d.metric] = counts.get(d.metric, 0) + n
         units[d.metric] = d.unit
     out += [
@@ -201,9 +229,12 @@ def _series_where(
     metric: str,
     only: list[str] | None = None,
     q: str | None = None,
+    source: str = ET2,
 ) -> tuple[str, list]:
-    sql = "s.array_id = ? AND s.category = ? AND s.subcategory = ? AND s.metric = ?"
-    params: list = [array_id, category, subcategory, metric]
+    sql = (
+        "s.array_id = ? AND s.source = ? AND s.category = ? AND s.subcategory = ? AND s.metric = ?"
+    )
+    params: list = [array_id, source, category, subcategory, metric]
     if only is not None:
         sql += f" AND s.object_id IN ({','.join('?' * len(only))})"
         params.extend(only)
@@ -227,7 +258,7 @@ def _pairs_cte(
     num/den are sums (one raw sample, or an hour's total), so ratios of sums stay exact."""
     parts, params = [], []
     for name, metric in (("num_src", d.numerator), ("den_src", d.denominator)):
-        where, wp = _series_where(array_id, d.category, subcategory, metric, only, q)
+        where, wp = _series_where(array_id, d.category, subcategory, metric, only, q, d.source)
         sql, sp = _samples(name, where, wp, start, end, hourly_only)
         parts.append(sql)
         params += sp
@@ -275,13 +306,15 @@ def object_values(
         raise QueryError("stat must be avg or max")
     if only is not None and not only:
         return {}
-    _, factor = unit_of(db, key.category, key.metric)
-    dm = derived.find(key.category, key.metric)
+    _, factor = unit_of(db, key.category, key.metric, key.source)
+    dm = derived.find(key.category, key.metric, key.source)
     if dm is not None:
         cte, params = _pairs_cte(dm, array_id, key.subcategory, start, end, only, q)
         sql = f"{cte} SELECT object_id, {RATIO_AGG[stat]} * ? FROM pairs GROUP BY object_id"
     else:
-        where, wp = _series_where(array_id, key.category, key.subcategory, key.metric, only, q)
+        where, wp = _series_where(
+            array_id, key.category, key.subcategory, key.metric, only, q, key.source
+        )
         cte, params = _samples("src", where, wp, start, end, hourly_only=False)
         sql = f"WITH {cte} SELECT object_id, {SAMPLE_AGG[stat]} * ? FROM src GROUP BY object_id"
     with db.read() as cur:
@@ -303,6 +336,7 @@ def objects(
     stat: str = "avg",
     start: datetime | None = None,
     end: datetime | None = None,
+    source: str = ET2,
 ) -> dict:
     """One page of objects: `{total, objects: [{object, value}]}`; `total` counts all matches.
 
@@ -317,9 +351,9 @@ def objects(
         raise QueryError("stat must be avg or max")
     if sort == "value" and not (metric and start and end):
         raise QueryError("sort=value needs metric and a time range")
-    where = "array_id = ? AND category = ? AND subcategory = ?"
-    params: list = [array_id, category, subcategory]
-    dm = derived.find(category, metric) if metric else None
+    where = "array_id = ? AND source = ? AND category = ? AND subcategory = ?"
+    params: list = [array_id, source, category, subcategory]
+    dm = derived.find(category, metric, source) if metric else None
     if dm is not None:
         # Objects of a derived metric: those having both source metrics.
         where += " AND metric IN (?, ?)"
@@ -330,7 +364,7 @@ def objects(
     if q:
         where += " AND object_id ILIKE ?"
         params.append(f"%{q}%")
-    idle_sql, idle_params = _not_idle(db, array_id, category, subcategory)
+    idle_sql, idle_params = _not_idle(db, array_id, category, subcategory, source=source)
     where += idle_sql
     params += idle_params
     having = " GROUP BY object_id HAVING count(DISTINCT metric) = 2" if dm else ""
@@ -342,7 +376,7 @@ def objects(
             ).fetchall()
         ]
     ids.sort(key=natural_key)
-    key = SeriesKey(category, subcategory, metric or "")
+    key = SeriesKey(category, subcategory, metric or "", source)
     values: dict[str, float | None] = {}
     if sort == "value":
         values = object_values(db, array_id, key, start, end, stat, q=q)
@@ -361,15 +395,18 @@ def objects(
     }
 
 
-def unit_of(db: Database, category: str, metric: str) -> tuple[str | None, float]:
+def unit_of(
+    db: Database, category: str, metric: str, source: str = ET2
+) -> tuple[str | None, float]:
     """Display unit and factor (display = stored × factor) from the metric catalog."""
-    dm = derived.find(category, metric)
+    dm = derived.find(category, metric, source)
     if dm is not None:
         return dm.unit, dm.factor
     with db.read() as cur:
         row = cur.execute(
-            "SELECT unit, factor FROM metric_catalog WHERE category = ? AND metric = ?",
-            [category, metric],
+            "SELECT unit, factor FROM metric_catalog "
+            "WHERE source = ? AND category = ? AND metric = ?",
+            [source, category, metric],
         ).fetchone()
     return (row[0], row[1]) if row else (None, 1.0)
 
@@ -399,13 +436,13 @@ def series(
         raise QueryError(f"at most {MAX_OBJECTS_PER_SERIES_REQUEST} objects per request")
     if end < start:
         raise QueryError("'to' is before 'from'")
-    interval = array_interval_sec(db, array_id)
+    interval = series_interval_sec(db, array_id, key)
     bucket = choose_bucket(interval, start, end, max_points)
     hourly_only = bucket >= HOUR
-    unit, factor = unit_of(db, key.category, key.metric)
+    unit, factor = unit_of(db, key.category, key.metric, key.source)
     points: dict[str, list] = {o: [] for o in objs}
     rows: list[tuple[str, datetime, float | None, int]] = []
-    dm = derived.find(key.category, key.metric)
+    dm = derived.find(key.category, key.metric, key.source)
     if objs:
         if dm is not None:
             cte, params = _pairs_cte(
@@ -413,7 +450,9 @@ def series(
             )
             src, value = "pairs", RATIO_AGG[agg]
         else:
-            where, wp = _series_where(array_id, key.category, key.subcategory, key.metric, objs)
+            where, wp = _series_where(
+                array_id, key.category, key.subcategory, key.metric, objs, source=key.source
+            )
             sql, params = _samples("src", where, wp, start, end, hourly_only)
             cte, src, value = f"WITH {sql}", "src", SAMPLE_AGG[agg]
         with db.read() as cur:

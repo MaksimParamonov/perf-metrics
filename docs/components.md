@@ -54,7 +54,7 @@ app/
   cli.py             command line: import, stats, profile, retention, delete-*, purge, compact
   api/               HTTP endpoints
   db/                connection, schema migrations, compact
-  ingest/            archive extraction, metadata, CSV parser, loader, hourly rollups, units
+  ingest/            archive extraction, format detection, metadata, CSV parsers (Export Tool 1 and 2), loader, hourly rollups, units
   services/          queries, upload queue, retention, deletion, thresholds, port speeds
   web/               page templates and static files (JS, CSS, ECharts)
 config/

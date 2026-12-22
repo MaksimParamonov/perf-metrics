@@ -4,16 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Perf Metrics{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{{ static('style.css') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <header class="topnav">
     <a class="brand" href="/">Perf Metrics</a>
     <nav><a href="/">Arrays</a> <a href="/upload">Upload archive</a></nav>
+    <a id="db-size" class="db-size" href="/#storage" title="Database size (file + WAL). Details: Storage on the Arrays page" hidden></a>
   </header>
   <nav id="tabbar" class="tabbar" aria-label="Open arrays" hidden></nav>
   <main>{% block content %}{% endblock %}</main>
-  <script src="/static/tabs.js"></script>
+  <script src="{{ static('tabs.js') }}"></script>
+  <script src="{{ static('header.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

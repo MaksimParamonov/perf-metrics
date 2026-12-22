@@ -65,3 +65,11 @@ def test_upgrade_v1_catalog(tmp_path: Path) -> None:
         row = cur.execute("SELECT unit, source_unit, factor FROM metric_catalog").fetchone()
     assert row == ("ms", "µs", 0.001)
     db.close()
+
+
+def test_memory_limit_applied(tmp_path: Path) -> None:
+    db = Database(tmp_path / "m.duckdb", "512MB")
+    with db.read() as cur:
+        limit = cur.execute("SELECT current_setting('memory_limit')").fetchone()[0]
+    db.close()
+    assert limit == "488.2 MiB"  # DuckDB reads MB as 10^6 bytes, shows MiB

@@ -37,10 +37,20 @@
   /** @type {{range: null|{from:string,to:string}, active:number, panels:{id:number,title:string,series:{c:string,s:string,m:string,o:string}[]}[]}} */
   let state = { range: null, active: 0, panels: [] };
   let nextPanelId = 1;
-  const unitCache = new Map(); // "c|m" → unit|null
+  const unitCache = new Map(); // "source|c|m" → unit|null
 
-  const keyOf = (x) => [x.c, x.s, x.m, x.o].join(SEP);
-  const unitKey = (c, m) => `${c}|${m}`;
+  // Export format of a series: `f` is set only for Export Tool 1,
+  // so ET2 keys, URL state and saved tabs from before ET1 support stay valid.
+  const ET1 = "et1";
+  const srcOf = (x) => x.f || "et2";
+  const srcTag = (x) => (srcOf(x) === ET1 ? ET1 + SEP : "");
+  const keyOf = (x) => srcTag(x) + [x.c, x.s, x.m, x.o].join(SEP);
+  const unitKey = (x) => `${srcOf(x)}|${x.c}|${x.m}`;
+  const withSrc = (src) => (src === ET1 ? { f: ET1 } : {});
+  // Display names: LDEVEachOfCU is the ET1 LDEV category.
+  const CAT_NAMES = { et1: { LDEVEachOfCU: "LDEV" } };
+  const catName = (c, src) => (CAT_NAMES[src] || {})[c] || c;
+  const catLabel = (x) => (srcOf(x) === ET1 ? "ET1 " : "") + catName(x.c, srcOf(x));
 
   function b64urlEncode(str) {
     const bytes = new TextEncoder().encode(str);
@@ -60,7 +70,7 @@
       a: state.active,
       p: state.panels.map((p) => ({
         t: p.title,
-        s: p.series.map((x) => [x.c, x.s, x.m, x.o]),
+        s: p.series.map((x) => (srcOf(x) === ET1 ? [x.c, x.s, x.m, x.o, ET1] : [x.c, x.s, x.m, x.o])),
         ...(p.view && p.view !== "lines" ? { w: p.view } : {}),
         ...(p.ax && Object.keys(p.ax).length ? { x: p.ax } : {}),
       })),
@@ -85,7 +95,7 @@
         title: p.t || "",
         view: VIEWS.includes(p.w) ? p.w : "lines",
         ax: p.x && typeof p.x === "object" ? p.x : {},
-        series: (p.s || []).map(([c1, s, m, o]) => ({ c: c1, s, m, o })),
+        series: (p.s || []).map(([c1, s, m, o, f]) => ({ c: c1, s, m, o, ...withSrc(f) })),
       }));
       state.active = Math.min(Math.max(0, c.a || 0), Math.max(0, state.panels.length - 1));
       return true;
@@ -184,7 +194,7 @@
   }
 
   const unitOf = (x) => {
-    const u = unitCache.get(unitKey(x.c, x.m));
+    const u = unitCache.get(unitKey(x));
     return u === undefined ? undefined : u || "";
   };
 
@@ -220,13 +230,13 @@
 
   // Make the active panel's series of one (category, subcategory, metric) group exactly `objs`.
   // Returns false if the user declined moving a third unit to a new panel.
-  function setGroup(c, s, m, objs) {
+  function setGroup(c, s, m, objs, src = "et2") {
     const panel = activePanel();
     const want = new Set(objs);
-    const inGroup = (x) => x.c === c && x.s === s && x.m === m;
+    const inGroup = (x) => x.c === c && x.s === s && x.m === m && srcOf(x) === src;
     const kept = panel.series.filter((x) => !inGroup(x) || want.has(x.o));
     const have = new Set(kept.filter(inGroup).map((x) => x.o));
-    const fresh = objs.filter((o) => !have.has(o)).map((o) => ({ c, s, m, o }));
+    const fresh = objs.filter((o) => !have.has(o)).map((o) => ({ c, s, m, o, ...withSrc(src) }));
     if (fresh.length) {
       const units = panelUnits({ series: kept });
       const u = unitOf(fresh[0]);
@@ -271,7 +281,7 @@
 
   // ---------------------------------------------------------------- panels: series groups, removal
 
-  const groupKey = (x) => [x.c, x.s, x.m].join(SEP);
+  const groupKey = (x) => srcTag(x) + [x.c, x.s, x.m].join(SEP);
 
   // Y axis (0 left, 1 right) of each metric group, in panel order. Two units: by unit,
   // the first unit left. One unit and several groups: the first group left, the others right, so
@@ -300,12 +310,12 @@
     const groups = new Map();
     for (const x of panel.series) {
       const k = groupKey(x);
-      if (!groups.has(k)) groups.set(k, { c: x.c, s: x.s, m: x.m, n: 0 });
+      if (!groups.has(k)) groups.set(k, { c: x.c, s: x.s, m: x.m, ...withSrc(x.f), n: 0 });
       groups.get(k).n += 1;
     }
     const { axes, movable } = groupAxes(panel, [...groups.values()]);
     const chips = [...groups.entries()].map(([k, g], i) => {
-      const label = `${g.c}${g.s ? "/" + g.s : ""} · ${g.m.replace(/_/g, " ")} (${g.n} object${g.n === 1 ? "" : "s"})`;
+      const label = `${catLabel(g)}${g.s ? "/" + g.s : ""} · ${g.m.replace(/_/g, " ")} (${g.n} object${g.n === 1 ? "" : "s"})`;
       const side = axes[i] ? "right" : "left";
       return el(
         "span",
@@ -372,7 +382,7 @@
           } else removeOne(panel, item);
         },
       }),
-      item.c === "Port" && !item.group && window.PMSettings
+      item.c === "Port" && srcOf(item) !== ET1 && !item.group && window.PMSettings
         ? el("button", {
             class: "neutral",
             text: `Set link speed of ${item.o}…`,
@@ -687,8 +697,8 @@
     const token = (panel._token = (panel._token || 0) + 1);
     const groups = new Map();
     for (const x of panel.series) {
-      const g = [x.c, x.s, x.m].join(SEP);
-      if (!groups.has(g)) groups.set(g, { c: x.c, s: x.s, m: x.m, objs: [] });
+      const g = groupKey(x);
+      if (!groups.has(g)) groups.set(g, { c: x.c, s: x.s, m: x.m, ...withSrc(x.f), objs: [] });
       groups.get(g).objs.push(x.o);
     }
     chart.showLoading("default", { text: "", maskColor: "rgba(255,255,255,0.4)" });
@@ -706,6 +716,7 @@
               from: range.from,
               to: range.to,
               max_points: maxPoints,
+              source: srcOf(g),
             })}`,
           ).then((r) => ({ g, r })),
         ),
@@ -717,7 +728,7 @@
     }
     if (token !== panel._token) return; // a newer refresh superseded this one
     chart.hideLoading();
-    for (const { g, r } of results) unitCache.set(unitKey(g.c, g.m), r.unit);
+    for (const { g, r } of results) unitCache.set(unitKey(g), r.unit);
     if (splitExtraUnits(panel)) return;
     const canSum = results.some(({ r }) => ADDITIVE_UNITS.has(r.unit));
     const viewSel = node.querySelector(".panel-view");
@@ -905,7 +916,7 @@
   function drawPanel(panel, chart, results, range) {
     const axisOf = groupAxes(panel, results.map(({ g }) => g)).axes;
     const nAxes = Math.max(0, ...axisOf) + 1;
-    const multiCat = new Set(panel.series.map((x) => `${x.c}/${x.s}`)).size > 1;
+    const multiCat = new Set(panel.series.map((x) => `${srcOf(x)}/${x.c}/${x.s}`)).size > 1;
     const multiMetric = new Set(panel.series.map((x) => x.m)).size > 1;
     const view = panel.view || "lines";
     const series = [];
@@ -925,7 +936,7 @@
     for (const [ri, res] of results.entries()) {
       const { g, r } = res;
       const axis = axisOf[ri];
-      const where = multiCat ? ` (${g.c}${g.s ? "/" + g.s : ""})` : "";
+      const where = multiCat ? ` (${catLabel(g)}${g.s ? "/" + g.s : ""})` : "";
       res.agg = view !== "lines" && ADDITIVE_UNITS.has(r.unit) && r.series.length ? alignGroup(r.series) : null;
       const n = r.series.length;
       const noun = g.c === "Port" || g.c === "BackendPort" ? "port" : "object";
@@ -933,7 +944,7 @@
       if (res.agg && view === "total") {
         seriesUnits.push(r.unit || "");
         seriesStack.push(null);
-        panel._drawn.push({ c: g.c, s: g.s, m: g.m, o: null, name: totalName, group: true, n });
+        panel._drawn.push({ c: g.c, s: g.s, m: g.m, ...withSrc(g.f), o: null, name: totalName, group: true, n });
         series.push({ ...base(axis), name: totalName, sampling: "lttb", lineStyle: { width: 2 }, data: res.agg.total });
         continue;
       }
@@ -945,7 +956,7 @@
         name += where;
         seriesUnits.push(r.unit || "");
         seriesStack.push(stack);
-        panel._drawn.push({ c: g.c, s: g.s, m: g.m, o: s.object, name });
+        panel._drawn.push({ c: g.c, s: g.s, m: g.m, ...withSrc(g.f), o: s.object, name });
         series.push(
           stack
             ? { ...base(axis), name, stack, areaStyle: { opacity: 0.4 }, lineStyle: { width: 1 }, data: res.agg.layers[j] }
@@ -1163,6 +1174,9 @@
   })();
   const saveUi = debounce(() => window.PMTabs && PMTabs.update(ARRAY_ID, { ui }), 200);
   const nodePath = (...parts) => parts.join(SEP);
+  // Tree paths of ET1 nodes carry the format; ET2 paths stay as before (saved open state).
+  const srcPath = (src, kind, ...parts) => nodePath(kind, ...(src === ET1 ? [ET1] : []), ...parts);
+  const SOURCE_LABELS = { et2: "Export Tool 2", et1: "Export Tool 1" };
 
   function rememberOpen(path, isOpen) {
     if (!path) return;
@@ -1180,33 +1194,45 @@
     }
   }
 
+  // Tree: Array → Source (only when the array has data from both export tools) → Category → …
   async function loadCategories() {
-    const cats = await getJSON(`${API}/categories`);
-    if (!cats.length) {
+    const { sources = [] } = await getJSON(API);
+    if (!sources.length) {
       tree.replaceChildren(el("p", { class: "muted", text: "No data loaded for this array." }));
       return;
     }
+    if (sources.length === 1) return loadSourceCategories(tree, sources[0]);
     tree.replaceChildren(
+      ...sources.map((src) =>
+        lazyDetails([SOURCE_LABELS[src] || src], (box) => loadSourceCategories(box, src), "source", nodePath("src", src)),
+      ),
+    );
+  }
+
+  async function loadSourceCategories(box, src) {
+    const cats = await getJSON(`${API}/categories?${qs({ source: src })}`);
+    box.replaceChildren(
       ...cats.map((c) =>
         lazyDetails(
-          [c.category, el("span", { class: "count", text: c.objects })],
-          (box) => (c.has_subcategories ? loadSubcategories(box, c.category) : loadMetrics(box, c.category, "")),
+          [catName(c.category, src), el("span", { class: "count", text: c.objects })],
+          (inner) =>
+            c.has_subcategories ? loadSubcategories(inner, c.category, src) : loadMetrics(inner, c.category, "", src),
           "cat",
-          nodePath("cat", c.category),
+          srcPath(src, "cat", c.category),
         ),
       ),
     );
   }
 
-  async function loadSubcategories(box, category) {
-    const subs = await getJSON(`${API}/subcategories?${qs({ category })}`);
+  async function loadSubcategories(box, category, src) {
+    const subs = await getJSON(`${API}/subcategories?${qs({ category, source: src })}`);
     box.replaceChildren(
       ...subs.map((s) =>
         lazyDetails(
           [s.subcategory || "(none)", el("span", { class: "count", text: s.objects })],
-          (inner) => loadMetrics(inner, category, s.subcategory),
+          (inner) => loadMetrics(inner, category, s.subcategory, src),
           "sub",
-          nodePath("sub", category, s.subcategory),
+          srcPath(src, "sub", category, s.subcategory),
         ),
       ),
     );
@@ -1214,13 +1240,13 @@
 
   // Metric list of a category/subcategory: visible metrics first; hidden ones behind
   // "Show all", each with a one-click "Show". "Metrics…" opens the visibility dialog.
-  async function loadMetrics(box, category, subcategory) {
-    const params = { category };
+  async function loadMetrics(box, category, subcategory, src = "et2") {
+    const params = { category, source: src };
     if (subcategory) params.subcategory = subcategory;
     const mets = await getJSON(`${API}/metrics?${qs(params)}`);
-    box._reloadMetrics = () => loadMetrics(box, category, subcategory);
+    box._reloadMetrics = () => loadMetrics(box, category, subcategory, src);
     const metricNode = (m) => {
-      unitCache.set(unitKey(category, m.metric), m.unit);
+      unitCache.set(unitKey({ c: category, m: m.metric, ...withSrc(src) }), m.unit);
       const show = m.visible
         ? null
         : el("button", {
@@ -1230,7 +1256,7 @@
             onclick: async (e) => {
               e.preventDefault();
               e.stopPropagation();
-              await putVisibility([{ category, subcategory, metric: m.metric, visible: true }]);
+              await putVisibility([{ category, subcategory, metric: m.metric, visible: true }], src);
               box._reloadMetrics();
             },
           });
@@ -1241,9 +1267,9 @@
           m.unit ? el("span", { class: "unit", text: m.unit }) : null,
           show,
         ],
-        (inner) => loadObjects(inner, category, subcategory, m.metric, m.objects),
+        (inner) => loadObjects(inner, category, subcategory, m.metric, m.objects, src),
         m.visible ? "metric" : "metric is-hidden",
-        nodePath("met", category, subcategory, m.metric),
+        srcPath(src, "met", category, subcategory, m.metric),
       );
     };
     const shown = mets.filter((m) => m.visible);
@@ -1271,7 +1297,7 @@
         title: "Choose which metrics are shown (saved for all arrays)",
         onclick: (e) => {
           e.preventDefault();
-          openMetricsDialog(category, subcategory).catch((err) => console.error(err));
+          openMetricsDialog(category, subcategory, src).catch((err) => console.error(err));
         },
       }),
     );
@@ -1283,8 +1309,8 @@
     );
   }
 
-  async function putVisibility(items) {
-    const resp = await fetch("/api/metric-visibility", {
+  async function putVisibility(items, src = "et2") {
+    const resp = await fetch(`/api/metric-visibility?${qs({ format: src })}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(items),
@@ -1298,9 +1324,10 @@
 
   // "Metrics…" dialog: checkboxes for every metric of the category/subcategory, Save writes DB
   // overrides, Reset removes them (category or all), Export downloads the effective YAML.
-  async function openMetricsDialog(category, subcategory) {
-    const rows = await getJSON(`/api/metric-visibility?${qs({ category, subcategory })}`);
-    const where = subcategory ? `${category} / ${subcategory}` : category;
+  async function openMetricsDialog(category, subcategory, src = "et2") {
+    const rows = await getJSON(`/api/metric-visibility?${qs({ category, subcategory, format: src })}`);
+    const name = (src === ET1 ? "ET1 " : "") + catName(category, src);
+    const where = subcategory ? `${name} / ${subcategory}` : name;
     const boxes = rows.map((r) =>
       el(
         "label",
@@ -1323,7 +1350,7 @@
       const resp = await fetch("/api/metric-visibility/reset", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, format: src }),
       });
       if (!resp.ok) throw new Error(await resp.text());
       finish();
@@ -1406,13 +1433,15 @@
   }
 
   // Metrics with few objects: a plain checkbox list. More than PICKER_THRESHOLD: the object picker.
-  async function loadObjects(box, category, subcategory, metric, count) {
-    if (count > PICKER_THRESHOLD) return buildPicker(box, category, subcategory, metric);
+  async function loadObjects(box, category, subcategory, metric, count, src = "et2") {
+    if (count > PICKER_THRESHOLD) return buildPicker(box, category, subcategory, metric, src);
     const q = search.value.trim();
-    const params = { category, subcategory, metric, limit: PICKER_THRESHOLD };
+    const params = { category, subcategory, metric, limit: PICKER_THRESHOLD, source: src };
     if (q) params.q = q;
     const res = await getJSON(`${API}/objects?${qs(params)}`);
-    const rows = res.objects.map((x) => objectRow({ c: category, s: subcategory, m: metric, o: x.object }));
+    const rows = res.objects.map((x) =>
+      objectRow({ c: category, s: subcategory, m: metric, o: x.object, ...withSrc(src) }),
+    );
     const footer = [];
     if (!res.objects.length) footer.push(el("div", { class: "muted small", text: q ? "No match." : "No objects." }));
     box.replaceChildren(...rows, ...footer);
@@ -1422,8 +1451,8 @@
   // Object picker: server-side search, paging and sorting; a selection set that
   // persists across pages and searches. Changes apply to the active panel at once while at most
   // STAGE_LIMIT objects are selected; above that they are staged until "Add to panel" or Enter.
-  function buildPicker(box, category, subcategory, metric) {
-    const path = nodePath("met", category, subcategory, metric);
+  function buildPicker(box, category, subcategory, metric, src = "et2") {
+    const path = srcPath(src, "met", category, subcategory, metric);
     const saved = ui.pickers[path] || {};
     const st = { page: 0, size: PAGE_SIZE_DEFAULT, sort: "value", stat: "avg", order: "desc", ...saved, total: 0 };
     st.q = search.value.trim() || saved.q || "";
@@ -1431,7 +1460,7 @@
     let staged = false;
     let pageObjs = [];
     let token = 0;
-    const inGroup = (x) => x.c === category && x.s === subcategory && x.m === metric;
+    const inGroup = (x) => x.c === category && x.s === subcategory && x.m === metric && srcOf(x) === src;
     const list = el("div", { class: "picker-list" });
     const counter = el("span", { class: "picker-count muted" });
     const selCount = el("span", { class: "picker-selected" });
@@ -1557,13 +1586,13 @@
 
     function apply() {
       staged = false;
-      if (!setGroup(category, subcategory, metric, [...sel])) reseed();
+      if (!setGroup(category, subcategory, metric, [...sel], src)) reseed();
       renderSel();
     }
 
     async function fetchObjects(extra) {
       const r = currentRange();
-      const params = { category, subcategory, metric, stat: st.stat, from: r.from, to: r.to, ...extra };
+      const params = { category, subcategory, metric, stat: st.stat, from: r.from, to: r.to, source: src, ...extra };
       if (st.q) params.q = st.q;
       return getJSON(`${API}/objects?${qs(params)}`);
     }

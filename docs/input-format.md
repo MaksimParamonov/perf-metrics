@@ -1,7 +1,11 @@
 # Input format
 
-The app reads the performance export of Hitachi VSP arrays (Export Tool style output). It was built and
-checked on exports of a **VSP One B85** with 1-minute sampling. Other models with the same layout should work.
+The app reads the performance exports of Hitachi VSP arrays made by two tools:
+
+- **Export Tool 2 (ET2)**, newer arrays. Built and checked on a **VSP One B85** with 1-minute sampling.
+- **Export Tool 1 (ET1)**, older arrays. Built and checked on the **VSP 5000 series** (one-day exports).
+
+Other models with the same layout should work.
 
 ## What to upload
 
@@ -10,7 +14,28 @@ checked on exports of a **VSP One B85** with 1-minute sampling. Other models wit
 - Uploading the same file again is detected (by its SHA-256) and skipped.
 - Upload order does not matter.
 
-## Archive layout
+## Which tool made the archive
+
+The tool is detected from the archive:
+
+| Signal | Tool |
+|---|---|
+| `export_metadata.*` or `*.zip.gz` entries | ET2 |
+| `<Category>_dat.ZIP` entries or `<Category>_dat/` folders | ET1 |
+| otherwise, the first metric file: header `"Date","Time","ID"` / second line `Serial number :` | ET2 / ET1 |
+
+You can also choose the tool in the upload form (**Format**), the API (`format` = `auto`, `et1`, `et2`) or the
+CLI (`import --format et1`). A chosen tool that does not match the archive fails the upload; it never falls back to
+the other one. An archive with both kinds of data fails with "Archive contains both ET1 and ET2 data; upload them
+separately"; an archive with neither lists its top-level entries in the error.
+
+Data of both tools for the same serial number goes to **one array**. In the tree, an array with data from both
+tools shows a level **ET2 / ET1** above the categories; the metric sets are not merged (ET1 and ET2 name their
+metrics differently). ET1 and ET2 series can share a chart.
+
+## Export Tool 2
+
+### Archive layout
 
 ```
 <any_name>.zip
@@ -32,7 +57,7 @@ checked on exports of a **VSP One B85** with 1-minute sampling. Other models wit
   same rule, with a warning on the upload.
 - `LU` is skipped by default: it is about 60% of all rows and repeats LDEV data. See `PM_SKIP_CATEGORIES`.
 
-### export_metadata
+#### export_metadata
 
 ```
 "Serial Number","Product Name","From","To","Sampling"
@@ -45,7 +70,7 @@ checked on exports of a **VSP One B85** with 1-minute sampling. Other models wit
 - If the serial number is missing, the upload gets the status **Needs array**. Upload it again and choose the
   array in the **Array** field of the upload form.
 
-### Metric files
+#### Metric files
 
 ```
 "Date","Time","ID","Read_IOPS"
@@ -61,7 +86,82 @@ checked on exports of a **VSP One B85** with 1-minute sampling. Other models wit
 - Files with a header and no rows are normal (e.g. replication metrics when replication is not used).
 - Files that are not metric CSVs are skipped with a warning. Warnings are shown per upload.
 
+## Export Tool 1
+
+### Archive layout
+
+```
+<any_name>.zip
+└── <any folders>/
+    ├── PhyProc_dat.ZIP          → PhyProc_dat/PHY_Short_MP.csv, PHY_Long_MP.csv
+    ├── PhyMPU_dat.ZIP           → PhyMPU_dat/PHY_Short_Cache_Usage_Rate.csv, …_MPU-010.csv, …
+    ├── Port_dat.ZIP
+    ├── LU_dat.ZIP               (skipped by default)
+    ├── LDEVEachOfCU_dat/        a folder of per-metric zips
+    │   ├── LDEV_IOPS.ZIP        → LDEV_IOPS/LDEV_IOPS00.csv, LDEV_IOPS01.csv, … (one CSV per CU)
+    │   └── …
+    └── ...
+```
+
+- A category is a `<Category>_dat.ZIP` or a `<Category>_dat/` folder, at any depth. You can upload the whole
+  export zipped, a single `<Category>_dat.ZIP`, a zip of extracted `_dat` folders (also nested twice, as Windows
+  "Extract all" does), or a single ET1 CSV.
+- The category is the `_dat` name without `_dat`; there are no subcategories, except for `PhyProc` (below).
+- The metric is the CSV name. All per-CU files of one metric (`LDEV_IOPS00.csv` … `LDEV_IOPSAC.csv`) form one
+  metric, `LDEV_IOPS`; the tree shows `LDEVEachOfCU` as **LDEV**.
+- Files split per MPU or parity group (`PHY_Short_Cache_Usage_Rate_MPU-010.csv`) join the base file's metric; their
+  objects get the suffix as a prefix (`MPU-010/00(CLPR0)`, next to `ALL` from the base file).
+- `RemoteCopy.csv` and `UniversalReplicator.csv` have one column per metric for the whole system: each column becomes
+  a metric (unit in brackets taken as the unit), object `ALL`.
+- Empty `_dat` folders are normal.
+
+### CSV files
+
+```
+LDEV_IOPS0A.csv
+"Serial number : 12345(VSP 5200, 5600, 5200H, 5600H)"
+From : 2026/08/19 08:34
+To   : 2026/08/20 08:34
+sampling rate : 1
+
+"No.","time","00:0A:00X","00:0A:01X",...
+"1","2026/08/19 08:35",-4,-4,...
+...
+"No.","time","00:0A:80X",...
+"1","2026/08/19 08:35",...
+```
+
+- **Preamble**: the serial number identifies the array (the same number Export Tool 2 reports, so both land in one
+  array); the text in brackets is used as the model only if the array has none yet. The sampling rate (minutes) is
+  per file: `PHY_Long_*` files are 15 minutes, the rest 1 minute. A file with another serial than the first one of the
+  upload is skipped with a warning.
+- **Blocks**: the data is wide (one column per object) and split into blocks of up to 128 objects, each starting
+  with a `"No.","time"` header and repeating the whole time axis.
+- **Time** is the end of the interval, in the array's local time, stored as given.
+- **Negative values mean "no data"** (`-3`, `-4`: not collected yet, about the first hours of each daily export;
+  `-5`: object not monitored). They are dropped without warnings, and an object with no value at all is not created.
+  So a chain of daily ET1 uploads shows a gap of up to a few hours each morning: that data is not in the export.
+
+### Categories
+
+| Category | Content | Default |
+|---|---|---|
+| `LDEVEachOfCU` (tree: LDEV) | 27 LDEV metrics: IOPS, response, transfer, hit rates, … | imported |
+| `PhyProc` | MP busy %: per core (subcategory `MP`, `MPU-010.MP010-00`) and the mean per MPU (subcategory `MPU`, `MPU-010`) | imported |
+| `PhyMPU` | cache usage, write pending (`ALL` and per CLPR), cache allocation, HIE/ISW | imported |
+| `Port`, `PG`, `PhyPG` | per port, per parity group | imported |
+| `URJNL`, `UniversalReplicator`, `RemoteCopy` | replication per journal and system-wide | imported |
+| `LU` | per LU path (very large) | skipped; "Include LU" for one upload |
+| `RCLU`, `URLU`, `RCLDEV`, `URLDEV` | replication per volume (very large) | skipped |
+| `PhyLDEV` | per parity-group LDEV data of little use | skipped |
+| `PhyProcDetail` | text (top consumers per MP), not values | never imported |
+
+Skipped categories are not even unpacked. The list is the setting `PM_ET1_SKIP_CATEGORIES`
+(see [configuration](configuration.md)).
+
 ## Units
+
+### Export Tool 2
 
 Units are derived from the metric name:
 
@@ -80,6 +180,20 @@ Port `Block_Size` (KB) is computed on the fly as `Total_Transfer_Rate / Total_IO
 TrueCopy and UR (replication) metrics are supported by name. They have not been checked on an export with
 replication in use.
 
+### Export Tool 1
+
+| Name pattern | Unit as shown |
+|---|---|
+| `*_IOPS`, `*_RIO`, `*_Record` | IOPS |
+| `*_TransRate`, `*_KBPS`, `*_Transfer` | KB/s |
+| `*_Response` | ms (stored as µs) |
+| `*_Copy_Response` | ms |
+| `*_Hit`, `*_Rate`, `*_Synchronized`, `PHY_*_MP`, `PHY_*_PG`, HIE/ISW | % |
+| `*_C2D_Trans`, `*_D2CR_Trans`, `*_D2CS_Trans`, `*_BackTrans` | count/s |
+| `*_Journal`, `*_Out_of_Tracks` | count |
+| `PHY_Cache_Allocate` | MB |
+| system-file columns | the unit in brackets (`(KB/s)`, `(ms)`, `(%)`) |
+
 ## Limits
 
 | Limit | Default | Setting |
@@ -91,5 +205,7 @@ replication in use.
 
 Archives with absolute paths, `..` in paths, or symlinks are rejected.
 
-For scale: one day of a B85 export is about 150 MB zipped and 1.6 GB of CSV. Without LU and "no data" values,
-that is about 16.5 million rows, and loading takes about 20 seconds.
+For scale:
+- ET2: one day of a mid-size array is about 150 MB zipped and 1.6 GB of CSV, and loading takes about 20 seconds.
+- ET1: one day of a large array is about 220 MB zipped and 3.2 GB of CSV (0.6 GB with the default skip list). It
+  takes about 0.4 GB in the database, and loading takes 1.5–3 minutes on a laptop.

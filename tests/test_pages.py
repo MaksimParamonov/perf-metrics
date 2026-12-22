@@ -78,3 +78,17 @@ def test_tab_bar_on_every_page(client, day1_archive) -> None:
         assert 'id="tabbar"' in html and "/static/tabs.js" in html
     assert 'data-array-name="VSP One B85 123456"' in client.get("/arrays/1").text
     assert client.get("/static/tabs.js").status_code == 200
+
+
+def test_static_links_carry_content_version(client) -> None:
+    """A new file content gives a new URL, so browsers never run a stale script after an update."""
+    import re
+
+    from app.web import pages
+
+    html = client.get("/upload").text
+    m = re.search(r'src="/static/upload\.js\?v=([0-9a-f]{10})"', html)
+    assert m, html
+    assert client.get(f"/static/upload.js?v={m[1]}").status_code == 200
+    assert re.search(r'href="/static/style\.css\?v=[0-9a-f]{10}"', html)
+    assert pages.static_url("upload.js") == f"/static/upload.js?v={m[1]}"

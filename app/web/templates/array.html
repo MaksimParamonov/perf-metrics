@@ -45,8 +45,8 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
-<script src="/static/echarts.min.js"></script>
-<script src="/static/settings.js"></script>
-<script src="/static/export.js"></script>
-<script src="/static/app.js"></script>
+<script src="{{ static('echarts.min.js') }}"></script>
+<script src="{{ static('settings.js') }}"></script>
+<script src="{{ static('export.js') }}"></script>
+<script src="{{ static('app.js') }}"></script>
 {% endblock %}

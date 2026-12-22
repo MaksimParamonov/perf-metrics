@@ -4,31 +4,34 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app.api.deps import DbDep
-from app.services import deletion, retention
+from app.services import deletion, retention, storage
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
+@router.get("/db-size")
+def db_size(request: Request) -> dict:
+    """DB file + WAL size in bytes: cheap (no query), for the header badge on every page."""
+    db_file, wal = storage.file_bytes(request.app.state.settings.db_file)
+    return {"db_bytes": db_file + wal}
+
+
 @router.get("/storage")
-def storage(request: Request, db: DbDep) -> dict:
-    """Retention settings, cutoffs, last cleanup, DB file size and row counts per tier."""
+def storage_view(request: Request, db: DbDep) -> dict:
+    """Retention settings, cutoffs, last cleanup, DB size (file, used, free) and rows, overall
+    and per array (`arrays: {id: {raw_rows, hourly_rows, est_bytes}}`)."""
     settings = request.app.state.settings
     path = settings.db_file
-    wal = path.with_name(path.name + ".wal")
-    with db.read() as cur:
-        raw = cur.execute("SELECT count(*) FROM metrics").fetchone()[0]
-        hourly = cur.execute("SELECT count(*) FROM metrics_hourly").fetchone()[0]
+    info = storage.storage_info(db, path)
     return {
         "raw_retention_days": settings.raw_retention_days,
         "hourly_retention_days": settings.hourly_retention_days,
         "cleanup_interval_hours": settings.cleanup_interval_hours,
-        "cutoffs": retention.cutoffs(settings),
+        "cutoffs": retention.cutoffs(settings),  # uploads loaded before these have expired
         "last_cleanup": request.app.state.cleanup.last,
         "db_file": str(path),
-        "db_bytes": (path.stat().st_size if path.exists() else 0)
-        + (wal.stat().st_size if wal.exists() else 0),
-        "raw_rows": raw,
-        "hourly_rows": hourly,
+        "db_bytes": info["file_bytes"] + info["wal_bytes"],
+        **info,
     }
 
 

@@ -1,5 +1,6 @@
 """HTML page routes."""
 
+import hashlib
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,6 +17,24 @@ def _fmt_ts(value) -> str:
 
 
 templates.env.filters["ts"] = _fmt_ts
+
+STATIC_DIR = Path(__file__).parent / "static"
+_static_versions: dict[str, tuple[int, str]] = {}
+
+
+def static_url(name: str) -> str:
+    """URL of a static file with a content hash, so a browser never runs a stale copy after an
+    update (a new hash is a new URL; an unchanged file keeps its cached copy)."""
+    path = STATIC_DIR / name
+    mtime = path.stat().st_mtime_ns
+    cached = _static_versions.get(name)
+    if cached is None or cached[0] != mtime:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+        cached = _static_versions[name] = (mtime, digest)
+    return f"/static/{name}?v={cached[1]}"
+
+
+templates.env.globals["static"] = static_url
 
 router = APIRouter(include_in_schema=False)
 

@@ -16,6 +16,8 @@ MIGRATIONS: list[str] = [
     (SCHEMA_DIR / "schema_v3.sql").read_text(encoding="utf-8"),
     (SCHEMA_DIR / "schema_v4.sql").read_text(encoding="utf-8"),
     (SCHEMA_DIR / "schema_v5.sql").read_text(encoding="utf-8"),
+    (SCHEMA_DIR / "schema_v6.sql").read_text(encoding="utf-8"),
+    (SCHEMA_DIR / "schema_v7.sql").read_text(encoding="utf-8"),
 ]
 
 

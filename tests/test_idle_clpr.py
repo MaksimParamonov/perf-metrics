@@ -1,6 +1,6 @@
 """Cache/CLPR objects that are 0 in every metric over the whole history are not listed.
 
-The real exports list every CLPR slot (B85: 384); only the configured ones carry values (B85: 4).
+Exports list every CLPR slot; only the configured ones carry values.
 Synthetic archives built in the test: serial 666666, real metric names and ID format, fake values.
 """
 

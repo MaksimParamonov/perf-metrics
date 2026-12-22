@@ -1,5 +1,6 @@
 # Local data: DB, uploads, samples. Never commit.
 data/
+data-et1/
 *.duckdb
 *.duckdb.wal
 
@@ -15,3 +16,6 @@ __pycache__/
 
 # Env
 .env
+
+# Public export output
+/public/
