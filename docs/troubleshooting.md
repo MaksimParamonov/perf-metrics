@@ -40,9 +40,9 @@ Each file in the upload table has a status. The text next to it gives the reason
 | **Done** with warnings | Some members were skipped (unknown files, unreadable CSVs, skipped categories such as LU). The data that could be read is loaded. The warnings are listed at `http://127.0.0.1:8000/api/uploads/<upload ID>`. |
 
 **Uploads are slow or stay "Queued"**
-Files load one at a time; a day takes about 20 seconds (Export Tool 2) or 1.5–3 minutes (Export Tool 1), plus
-the upload itself. The **Time** column shows how long each file took. While a large file loads, its charts fill in
-gradually. The queue resumes after
+Files load one at a time; a day takes about 20 seconds (Export Tool 2) or 1.5–3 minutes (Export Tool 1, large
+array) on a fast laptop, longer on a slower or busy machine, plus the upload itself. The **Time** column shows how
+long each file took. While a large file loads, its charts fill in gradually. The queue resumes after
 a restart if the files are still in `data/incoming/`.
 
 **Upload fails behind a reverse proxy with "413 Request Entity Too Large"**

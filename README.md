@@ -32,8 +32,9 @@ uv run uvicorn app.main:app
 ```
 
 1. Open http://127.0.0.1:8000.
-2. Click **Upload archive**, choose one or more export `.zip` files, and click **Upload**. One day of a large
-   array takes about 20 seconds to load.
+2. Click **Upload archive**, choose one or more export `.zip` files, and click **Upload**.
+   Loading one day takes from about 20 seconds (Export Tool 2, mid-size array) to several minutes (Export Tool 1,
+   large array), depending on the array size and the machine. Files load one at a time.
 3. When the status turns to **Done**, open the array from the list, pick a metric in the tree on the left,
    and tick objects to chart them.
 

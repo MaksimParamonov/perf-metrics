@@ -208,4 +208,5 @@ Archives with absolute paths, `..` in paths, or symlinks are rejected.
 For scale:
 - ET2: one day of a mid-size array is about 150 MB zipped and 1.6 GB of CSV, and loading takes about 20 seconds.
 - ET1: one day of a large array is about 220 MB zipped and 3.2 GB of CSV (0.6 GB with the default skip list). It
-  takes about 0.4 GB in the database, and loading takes 1.5–3 minutes on a laptop.
+  takes about 0.4 GB in the database, and loading takes 1.5–3 minutes on a fast laptop
+  (longer on a slower or busy machine).
